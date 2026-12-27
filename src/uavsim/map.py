@@ -4,9 +4,9 @@ import sys
 from decimal import Decimal
 from importlib.resources import files
 
-from PyQt5.QtCore import QObject, pyqtSignal, pyqtSlot
-from PyQt5.QtGui import QGuiApplication
-from PyQt5.QtQml import QQmlApplicationEngine
+from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QQmlApplicationEngine
 from qasync import QEventLoop
 
 from uavsim.bus import bus
@@ -28,6 +28,7 @@ def _publish(topic: str, payload) -> None:
     _keep(asyncio.create_task(bus.publish(topic, payload)))
 
 
+# PySide6 crashes when a slot's name differs from the name of its method, so the methods carry the QML names.
 class Locator(QObject):
     # Exposed to QML to receive map clicks and emit location updates
     def __init__(self):
@@ -35,7 +36,7 @@ class Locator(QObject):
         self.lat = None
         self.lng = None
 
-    locationUpdate = pyqtSignal(  # noqa: N815 (QML name)
+    locationUpdate = Signal(  # noqa: N815 (QML name)
         float,
         float,
         float,
@@ -47,15 +48,15 @@ class Locator(QObject):
         name='locationUpdate',
     )
 
-    @pyqtSlot(str, str, name='setLocation')
-    def set_location(self, lat, lng):
+    @Slot(str, str)
+    def setLocation(self, lat, lng):  # noqa: N802 (QML name)
         # Called periodically by QML; we don't pull from a queue anymore
         # Values are updated via telemetry subscriber task that emits locationUpdate
         self.lat = Decimal(lat)
         self.lng = Decimal(lng)
 
-    @pyqtSlot(str, str, name='forceLocation')
-    def force_location(self, lat, lng):
+    @Slot(str, str)
+    def forceLocation(self, lat, lng):  # noqa: N802 (QML name)
         # Publish a forced position to the bus
         try:
             lat_f = float(lat)
@@ -74,7 +75,7 @@ class PIDManager(QObject):
         self.ki = None
         self.kd = None
 
-    pidUpdate = pyqtSignal(  # noqa: N815 (QML name)
+    pidUpdate = Signal(  # noqa: N815 (QML name)
         float,
         float,
         float,
@@ -86,8 +87,8 @@ class PIDManager(QObject):
         name='pidUpdate',
     )
 
-    @pyqtSlot(str, str, name='setPID')
-    def set_pid(self, kp, ki, kd):
+    @Slot(str, str)
+    def setPID(self, kp, ki, kd):  # noqa: N802 (QML name)
         # Values are updated via telemetry or retained; currently just cache
         try:
             self.kp = float(kp)
@@ -96,8 +97,8 @@ class PIDManager(QObject):
         except Exception:
             logger.warning('Invalid PID values: %s, %s, %s', kp, ki, kd)
 
-    @pyqtSlot(float, float, float, name='forcePID')
-    def force_pid(self, kp, ki, kd):
+    @Slot(float, float, float)
+    def forcePID(self, kp, ki, kd):  # noqa: N802 (QML name)
         _publish('map.pid', (kp, ki, kd))
 
 

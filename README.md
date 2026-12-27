@@ -1,7 +1,7 @@
 # UAVSim
 UAV simulator that sends NMEA sentences to external devices (i.e. a real UAV).
 
-The application is a single-process asyncio program with a lightweight in-memory pub/sub bus. The UI is built with PyQt5 and integrated with asyncio via qasync. Components (sim, UAV, stats) run as asyncio tasks and communicate over topics like `sim.telemetry`, `uav.cmd`, `map.position`, and `map.pid`.
+The application is a single-process asyncio program with a lightweight in-memory pub/sub bus. The UI is built with PySide6 and integrated with asyncio via qasync. Components (sim, UAV, stats) run as asyncio tasks and communicate over topics like `sim.telemetry`, `uav.cmd`, `map.position`, and `map.pid`.
 
 ## Prerequisites
 - Python 3.14.x

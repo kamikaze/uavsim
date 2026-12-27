@@ -23,7 +23,7 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: CPython",
 ]
 dependencies = [
-    "PyQt5",
+    "PySide6-Addons",
     "qasync",
     "h5py",
     "numpy",
