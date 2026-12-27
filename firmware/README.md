@@ -4,8 +4,8 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 [pyboard-examples](https://github.com/kamikaze/pyboard-examples) and need only the official
 MicroPython release. They were tested against v1.29.0.
 
-The board reads flight data from the simulator over USB, shows it on the OLED, and can hold
-a target speed by sending throttle commands for both engines.
+The board reads flight data from the simulator over USB and shows it on the OLED. It can also
+hold a speed with the throttles and steer toward a point with the ailerons.
 
 ## Wiring
 
@@ -19,10 +19,19 @@ The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
 ## Controls
 
 - **Short press on USR:** next screen (flight data, attitude, compass).
-- **Hold USR for one second:** switch speed hold on or off.
+- **Hold USR for one second:** switch speed and direction hold on or off, both together.
 
-Speed hold aims for `TARGET_SPEED_KT` in `board/config.py`. It releases when no speed arrives
-for two seconds, and the throttle then stays where it was. The PID panel on the map replaces
+The targets are in `board/config.py`: `TARGET_SPEED_KT` is 500 kt, and `TARGET_LAT` and `TARGET_LON`
+are Riga airport. The number in brackets after the heading on the first screen is the direction to it.
+
+- The holds need position, speed and attitude. They release when any of these stops for two seconds.
+- On release the ailerons go to the centre and the throttle stays where it was.
+- The aircraft flies over the target and then turns back toward it, until you switch the holds off.
+- Height is not controlled. Hold it yourself, or with an autopilot in the simulator.
+- Direction hold points the nose at the target, so a crosswind makes the path curve.
+
+Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
+The PID panel on the map replaces
 the gains until the next reset. The green LED means that data is arriving.
 
 ## Installing
@@ -43,6 +52,17 @@ wrong checksum, which is what older versions of the simulator send.
 
 `main.py` uses the USB serial port for flight data, so do not add `print` calls to it.
 Close `mpremote` before starting the simulator, because both use the same port.
+
+## Starting FlightGear
+
+Steering needs FlightGear to answer quickly, so start it as described in
+[docs/board-commands.md](../docs/board-commands.md#starting-flightgear):
+
+```
+fgfs --telnet=foo,bar,100,foo,5901,bar
+```
+
+Use an aircraft that can fly at 500 kt and does not override its throttles.
 
 ## Testing without a board
 
