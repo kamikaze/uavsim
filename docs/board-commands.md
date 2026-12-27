@@ -31,16 +31,29 @@ Ask for 100 times per second instead:
 fgfs --telnet=foo,bar,100,foo,5901,bar
 ```
 
-These are times measured with FlightGear 2020.3.18 at about 30 frames per second:
+The app was tested with FlightGear 2024.1.8 from the [official download page](https://www.flightgear.org/download/).
+On Linux that is an AppImage, so make it executable once and run it in place of `fgfs`:
+
+```
+chmod +x flightgear-2024.1.8-linux-amd64.AppImage
+./flightgear-2024.1.8-linux-amd64.AppImage --telnet=foo,bar,100,foo,5901,bar
+```
+
+The first start asks to download the base data files, about 2 GB. Press Download.
+
+If you start FlightGear from its launcher, add the `--telnet` option under Settings, Additional Settings.
+
+These are times measured with FlightGear 2024.1.8 at about 30 frames per second:
 
 | | `--telnet=5901` | `--telnet=foo,bar,100,foo,5901,bar` |
 | --- | --- | --- |
-| One telemetry read | 1.4 s | 0.22 s |
-| One command | 0.4 s | 0.06 s |
+| One telemetry read | 1.4 s | 0.23 s |
+| One command | 0.4 s | 0.07 s |
 
 Telemetry and commands share one connection, so a command can also wait for a telemetry read to finish.
 
 ## Aircraft differences
 
-An aircraft can override these properties. The Cessna 172P that comes with FlightGear 2020.3 does this for both
-throttles, so commands 1 and 2 have no effect on it. Commands 3, 4 and 5 work.
+An aircraft can override these properties. The Cessna 172P that comes with FlightGear 2024.1 has two engine
+variants and uses the throttle of the selected one, so with its default engine only command 1 changes the power.
+Commands 3, 4 and 5 work. In FlightGear 2020.3 commands 1 and 2 have no effect on it.
