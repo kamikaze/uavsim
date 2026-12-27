@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 import socket
 
@@ -9,12 +10,44 @@ logger = logging.getLogger(__name__)
 
 AP_CMD_ENGINE0_THROTTLE = 1
 AP_CMD_ENGINE1_THROTTLE = 2
+AP_CMD_AILERON = 3
+AP_CMD_ELEVATOR = 4
+AP_CMD_RUDDER = 5
 
+# Command id: (FlightGear property, lowest value, highest value). See docs/board-commands.md.
 FG_COMMANDS = {
-    AP_CMD_ENGINE0_THROTTLE: '/controls/engines/engine[0]/throttle',
-    AP_CMD_ENGINE1_THROTTLE: '/controls/engines/engine[1]/throttle',
+    AP_CMD_ENGINE0_THROTTLE: ('/controls/engines/engine[0]/throttle', 0.0, 1.0),
+    AP_CMD_ENGINE1_THROTTLE: ('/controls/engines/engine[1]/throttle', 0.0, 1.0),
+    AP_CMD_AILERON: ('/controls/flight/aileron', -1.0, 1.0),
+    AP_CMD_ELEVATOR: ('/controls/flight/elevator', -1.0, 1.0),
+    AP_CMD_RUDDER: ('/controls/flight/rudder', -1.0, 1.0),
 }
 FG_PROP_REGEXP = re.compile(r'([^=]*)\s+=\s*\'([^\']*)\'\s*\(([^\r]*)\)')
+
+
+def parse_command(line):
+    """Splits a board command such as '3,0.250' into its id, FlightGear property and value.
+
+    A value outside the control's range is limited to it. Raises ValueError for a damaged or unknown command.
+    """
+    try:
+        cmd_id, data = line.split(',')
+        cmd_id = int(cmd_id)
+        name, lowest, highest = FG_COMMANDS[cmd_id]
+        data = data.strip()
+        value = float(data)
+    except (KeyError, ValueError) as e:
+        msg = f'Bad command: {line!r}'
+        raise ValueError(msg) from e
+
+    if not math.isfinite(value):
+        msg = f'Bad command: {line!r}'
+        raise ValueError(msg)
+
+    if not lowest <= value <= highest:
+        data = str(min(highest, max(lowest, value)))
+
+    return cmd_id, name, data
 
 
 class AbstractClient:
@@ -53,8 +86,7 @@ class TelnetClient(AbstractClient):
         self.conn.read_until(b'/> ')
 
     def send_command(self, cmd):
-        cmd_id, data = cmd.split(',')
-        cmd_id = int(cmd_id)
+        cmd_id, name, data = parse_command(cmd)
 
         last_cmd = self.last_cmds.get(cmd_id)
         logger.info(f'{cmd_id} {last_cmd}')
@@ -62,7 +94,7 @@ class TelnetClient(AbstractClient):
         if last_cmd == data:
             return
 
-        self.set_property(FG_COMMANDS[cmd_id], data)
+        self.set_property(name, data)
         self.last_cmds[cmd_id] = data
 
     def set_position(self, lat, lon):
