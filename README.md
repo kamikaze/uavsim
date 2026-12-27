@@ -15,6 +15,9 @@ The application is a single-process asyncio program with a lightweight in-memory
 3. Run the app:
    - `uv run -m uavsim`
 
+The commands that the board can send, and the FlightGear start option that they need, are in
+[docs/board-commands.md](docs/board-commands.md).
+
 ## Run with Podman
 Build the image, then start it on a Linux desktop with X11 or XWayland:
 
