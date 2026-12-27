@@ -6,6 +6,7 @@ The application is a single-process asyncio program with a lightweight in-memory
 ## Prerequisites
 - Python 3.14.x
 - Optional: FlightGear (fgfs) running with telnet on 127.0.0.1:5901
+- Optional: a PyBoard on USB. The app finds it by its USB id (`f055:9800`, the official MicroPython firmware in its default mode), also when it is plugged in later or reconnected.
 
 ## Setup with uv (recommended)
 1. Install uv: https://docs.astral.sh/uv/
@@ -16,7 +17,7 @@ The application is a single-process asyncio program with a lightweight in-memory
 
 ## Development
 - Source code is under `src/`.
-- Tests (if any) are under `tests/` and can be run with `uv run pytest`.
+- Tests are under `tests/` and can be run with `uv run --group testing pytest`.
 
 ## Notes
-- Crossbar/Autobahn have been removed. Older modules (`uavsim.*_adapter`, `uavsim.launcher`) are deprecated stubs kept only for historical reference.
+- Crossbar/Autobahn have been removed. The older modules (`uavsim.*_adapter`, `uavsim.launcher`) are gone too.
