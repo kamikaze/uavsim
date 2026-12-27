@@ -23,7 +23,7 @@ RUN SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION} uv sync --locked --no-dev --no-edi
 
 FROM docker.io/library/python:3.14-slim-trixie
 
-# Libraries that the Qt in the PyQt5 wheel expects from the system.
+# Libraries that the Qt in the PySide6 wheels expects from the system.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         fontconfig \
@@ -35,6 +35,7 @@ RUN apt-get update \
         libglib2.0-0t64 \
         libgssapi-krb5-2 \
         libx11-xcb1 \
+        libxcb-cursor0 \
         libxcb-glx0 \
         libxcb-icccm4 \
         libxcb-image0 \
@@ -45,6 +46,7 @@ RUN apt-get update \
         libxcb-shape0 \
         libxcb-shm0 \
         libxcb-sync1 \
+        libxcb-util1 \
         libxcb-xfixes0 \
         libxcb-xinerama0 \
         libxcb-xkb1 \

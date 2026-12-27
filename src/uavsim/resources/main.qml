@@ -1,10 +1,9 @@
-import QtQuick 2.9
-import QtQuick.Window 2.11
-import QtGraphicalEffects 1.0
-import QtLocation 5.11
-import QtPositioning 5.11
-import QtQuick.Controls 2.4
-import QtQuick.Layouts 1.3
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtLocation
+import QtPositioning
+import Qt5Compat.GraphicalEffects
 
 
 ApplicationWindow {
@@ -73,12 +72,42 @@ ApplicationWindow {
                     marker.coordinate = appWin.jetPos
                 }
 
+                // Qt 6 leaves panning and zooming to the application
+                DragHandler {
+                    target: null
+                    onTranslationChanged: (delta) => map.pan(-delta.x, -delta.y)
+                }
+
+                WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: (event) => {
+                        const pos = point.position
+                        const coordinate = map.toCoordinate(pos)
+                        map.zoomLevel += event.angleDelta.y / 960
+                        map.alignCoordinateToPoint(coordinate, pos)
+                    }
+                }
+
+                PinchHandler {
+                    property var startCoordinate
+
+                    target: null
+                    grabPermissions: PointerHandler.TakeOverForbidden
+                    onActiveChanged: if (active) {
+                        startCoordinate = map.toCoordinate(centroid.position)
+                    }
+                    onScaleChanged: (delta) => {
+                        map.zoomLevel += Math.log2(delta)
+                        map.alignCoordinateToPoint(startCoordinate, centroid.position)
+                    }
+                }
+
                 MouseArea {
                     property var forcePos
 
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onPressed: {
+                    onPressed: (mouse) => {
                         if (mouse.button & Qt.RightButton) {
                         } else if (mouse.button & Qt.LeftButton) {
                             forcePos = map.toCoordinate(Qt.point(mouse.x, mouse.y))
