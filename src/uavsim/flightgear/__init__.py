@@ -1,7 +1,6 @@
-import datetime
 import logging
 import sys
-from datetime import UTC
+from datetime import UTC, datetime
 
 logging.basicConfig(stream=sys.stdout, level=logging.DEBUG)
 logger = logging.getLogger(__name__)
@@ -46,7 +45,7 @@ def write_nmea(serial_port, line, verbose):
 
 
 def read_fg_telemetry(telnet_client):
-    telemetry = {'dt': datetime.datetime.now(tz=UTC).timestamp()}
+    telemetry = {'dt': datetime.now(tz=UTC).timestamp()}
     telemetry.update(telnet_client.read_fg_data('position'))
     telemetry.update(telnet_client.read_fg_data('orientation/model'))
     telemetry.update(telnet_client.read_fg_data('velocities'))

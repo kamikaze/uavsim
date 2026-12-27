@@ -27,6 +27,7 @@ dependencies = [
     "qasync",
     "h5py",
     "numpy",
+    "pyqtgraph",
     "pyserial",
     "telnetlib3",
 ]

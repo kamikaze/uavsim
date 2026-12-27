@@ -4,7 +4,6 @@ import sys
 import h5py
 import numpy as np
 import pyqtgraph as pg
-from qtpy import QtGui
 
 faulthandler.enable()
 
@@ -115,4 +114,4 @@ if __name__ == '__main__':
         timer.start(50)
 
         if (sys.flags.interactive != 1) or not hasattr(pg.QtCore, 'PYQT_VERSION'):
-            QtGui.QApplication.instance().exec_()
+            pg.exec()
