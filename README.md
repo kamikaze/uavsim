@@ -14,6 +14,9 @@ The application is a single-process asyncio program with a lightweight in-memory
 3. Run the app:
    - `uv run -m uavsim`
 
+The commands that the board can send, and the FlightGear start option that they need, are in
+[docs/board-commands.md](docs/board-commands.md).
+
 ## Development
 - Source code is under `src/`.
 - Tests (if any) are under `tests/` and can be run with `uv run pytest`.
