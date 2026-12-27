@@ -7,7 +7,7 @@ name = "uavsim"
 dynamic = ["version"]
 description = "UAV Simulator"
 readme = "README.md"
-requires-python = ">=3.14.2,<3.15"
+requires-python = ">=3.15,<3.16"
 license = { file = "LICENSE" }
 authors = [
     { name = "Oleg Korsak", email = "kamikaze.is.waiting.you@gmail.com" }
@@ -71,7 +71,7 @@ universal = true
 [tool.ruff]
 line-length = 120
 indent-width = 4
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.analyze]
 detect-string-imports = true

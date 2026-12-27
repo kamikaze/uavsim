@@ -25,6 +25,9 @@ jobs:
         with:
           python-version-file: "pyproject.toml"
 
+      - name: Install HDF5 headers (h5py has no Python 3.15 wheel yet)
+        run: sudo apt-get update && sudo apt-get install -y libhdf5-dev pkg-config
+
       - name: Install the project
         run: uv sync --locked --all-extras --dev
 
@@ -55,6 +58,9 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version-file: "pyproject.toml"
+
+      - name: Install HDF5 headers (h5py has no Python 3.15 wheel yet)
+        run: sudo apt-get update && sudo apt-get install -y libhdf5-dev pkg-config
 
       - name: Install the project
         run: uv sync --locked --all-extras --all-groups --dev

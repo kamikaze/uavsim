@@ -4,7 +4,8 @@ UAV simulator that sends NMEA sentences to external devices (i.e. a real UAV).
 The application is a single-process asyncio program with a lightweight in-memory pub/sub bus. The UI is built with PySide6 and integrated with asyncio via qasync. Components (sim, UAV, stats) run as asyncio tasks and communicate over topics like `sim.telemetry`, `uav.cmd`, `map.position`, and `map.pid`.
 
 ## Prerequisites
-- Python 3.14.x
+- Python 3.15.x
+- HDF5 headers, `pkg-config` and a C compiler, because h5py has no ready-made wheel for Python 3.15 yet. On Debian or Ubuntu: `sudo apt install gcc libhdf5-dev pkg-config`. On Fedora: `sudo dnf install gcc hdf5-devel pkgconf-pkg-config`.
 - Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1.8 or later, [started with telnet](docs/board-commands.md#starting-flightgear) on 127.0.0.1:5901
 - Optional: a PyBoard on USB. The app finds it by its USB id (`f055:9800`, the official MicroPython firmware in its default mode), also when it is plugged in later or reconnected.
 

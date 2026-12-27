@@ -1,9 +1,14 @@
-FROM docker.io/library/python:3.14-slim-trixie AS build
+FROM docker.io/library/python:3.15-slim-trixie AS build
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/uavsim \
     UV_PYTHON_DOWNLOADS=never \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy
+
+# h5py has no ready-made wheel for Python 3.15 yet, so it is compiled here against the system HDF5.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev libhdf5-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir uv
 
@@ -21,9 +26,9 @@ ARG VERSION=0.0.0
 RUN SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION} uv sync --locked --no-dev --no-editable
 
 
-FROM docker.io/library/python:3.14-slim-trixie
+FROM docker.io/library/python:3.15-slim-trixie
 
-# Libraries that the Qt in the PySide6 wheels expects from the system.
+# HDF5 for h5py, and the libraries that the Qt in the PySide6 wheels expects from the system.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         fontconfig \
@@ -34,6 +39,8 @@ RUN apt-get update \
         libgl1-mesa-dri \
         libglib2.0-0t64 \
         libgssapi-krb5-2 \
+        libhdf5-310 \
+        libhdf5-hl-310 \
         libx11-xcb1 \
         libxcb-cursor0 \
         libxcb-glx0 \
