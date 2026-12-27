@@ -1,0 +1,247 @@
+"""Run with the MicroPython unix port: micropython firmware/tests/run.py"""
+
+import struct
+import sys
+
+HERE = __file__.rsplit('/', 1)[0] if '/' in __file__ else '.'
+sys.path.insert(0, HERE + '/../board')
+
+import framebuf
+
+import config
+import dashboard
+import link
+from app import App
+from control import SpeedHold
+from lsm303 import LSM303
+
+GGA = b'$GPGGA,190518.000,5655.4160,N,02358.2660,E,1,7,1.15,30.4800,M,23.7,M,,*56'
+RMC = b'$GPRMC,190518.000,A,5655.4160,N,02358.2660,E,%s,267.70,271226,,,A*6D'
+
+
+class Port:
+    def __init__(self):
+        self.incoming = b''
+        self.sent = []
+
+    def read(self, size):
+        data, self.incoming = self.incoming[:size], self.incoming[size:]
+        return data or None
+
+    def write(self, data):
+        self.sent.append(data)
+        return len(data)
+
+
+class Screen(framebuf.FrameBuffer):
+    def __init__(self):
+        self.buffer = bytearray(256 * 64 // 2)
+        super().__init__(self.buffer, 256, 64, framebuf.GS4_HMSB)
+
+    def show(self):
+        pass
+
+
+def with_checksum(line):
+    line = line.split(b'*')[0]
+    c = 0
+    for b in line[1:]:
+        c ^= b
+    return line + b'*%02X' % c
+
+
+class Bench:
+    """An App with a fake port, clock, button and display."""
+
+    def __init__(self, imu=None):
+        self.now = 0
+        self.pressed = False
+        self.port = Port()
+        self.app = App(self.port, Screen(), lambda: self.pressed, imu, config, lambda: self.now)
+
+    def run(self, ms, speed=None):
+        for _ in range(ms // 10):
+            self.now += 10
+            if speed is not None and self.now % 250 == 0:
+                self.port.incoming += with_checksum(RMC % str(speed).encode()) + b'\n'
+            self.app.step()
+
+    def press(self, ms, speed=None):
+        self.pressed = True
+        self.run(ms, speed)
+        self.pressed = False
+        self.run(10)
+
+    def engage(self, speed):
+        self.run(500, speed)
+        self.press(1100, speed)
+        assert self.app.hold.engaged
+
+
+def test_reader_joins_chunks_and_drops_long_lines():
+    r = link.LineReader()
+    assert r.feed(b'ab') == []
+    assert r.feed(b'c\r\nde\n') == [b'abc', b'de']
+    assert r.feed(b'x' * 500 + b'\nok\n') == [b'ok']
+
+
+def test_position_and_altitude():
+    t = link.Telemetry()
+    assert link.parse(GGA, t) == '$GPGGA'
+    assert t.lat[0] == 56 and abs(t.lat[1] - 55.416) < 1e-3 and t.lat[2] == 'N'
+    assert t.lon[0] == 23 and abs(t.lon[1] - 58.266) < 1e-3 and t.lon[2] == 'E'
+    assert abs(t.altitude_m - 30.48) < 1e-3
+
+
+def test_attitude_and_gains():
+    t = link.Telemetry()
+    assert link.parse(b'$EXINJ,271.5,-3.25,4.5,271.5,NA', t) == '$EXINJ'
+    assert (t.heading, t.roll, t.pitch, t.yaw) == (271.5, -3.25, 4.5, 271.5)
+    assert link.parse(b'$EXTPID,0.5,0.25,0.125,NA', t) == (0.5, 0.25, 0.125)
+
+
+def test_damaged_lines_change_nothing():
+    t = link.Telemetry()
+    bad = (b'', b'hello', b'$GPGGA', b'$GPGGA,1,x,N,y,E', b'$EXINJ,nan,1,2', b'$EXINJ,1,2',
+           b'$EXTPID,a,b,c', b'$EXTPID,inf,0,0,NA', b'$\xff\xfe,1', b'$GPRMC,1,V,,,,,0,0,,')
+    for line in bad:
+        assert link.parse(line, t) is None, line
+    assert t.lat is None and t.heading is None and t.speed_kt is None
+
+
+def test_checksum():
+    t = link.Telemetry()
+    assert link.parse(RMC % b'10', t, True) is None
+    assert link.parse(with_checksum(GGA), t, True) == '$GPGGA'
+
+
+def test_command_format_matches_bridge():
+    assert link.throttle_command(0, 0.5) == b'1,0.500\n'
+    assert link.throttle_command(1, 1.0) == b'2,1.000\n'
+
+
+def test_throttle_stays_in_range_and_does_not_wind_up():
+    hold = SpeedHold(0.01, 0.1, 0.0, 0.6)
+    hold.engage(200)
+    for _ in range(1000):
+        assert 0 <= hold.update(100, 0.25) <= 1
+    assert hold.throttle == 1.0
+    for _ in range(20):
+        hold.update(260, 0.25)
+    assert hold.throttle == 0.0
+
+
+def test_hold_reaches_target_speed():
+    # A simple aircraft: thrust speeds it up, drag slows it down.
+    b = Bench()
+    speed = 400.0
+    b.engage(speed)
+    assert b.app.hold.target_kt == config.TARGET_SPEED_KT
+    for i in range(1200):
+        b.run(250, speed)
+        speed += (b.app.hold.throttle * 800 - speed) * 0.25 / 10
+        b.port.sent.clear()
+        assert i < 1000 or abs(speed - config.TARGET_SPEED_KT) < 10, speed
+
+
+def test_hold_can_keep_current_speed():
+    hold = SpeedHold(0.4, 0.2, 0.1, 0.6)
+    hold.engage(321)
+    assert hold.target_kt == 321
+
+
+def test_throttle_floor():
+    b = Bench()
+    b.engage(400)
+    b.run(20000, 900)
+    assert b.app.hold.throttle == config.MIN_THROTTLE
+
+
+def test_nothing_is_sent_until_engaged():
+    b = Bench()
+    b.press(1100)
+    assert not b.app.hold.engaged
+    b.run(3000, 200)
+    assert b.port.sent == []
+
+
+def test_short_press_changes_screen_and_long_press_switches_hold():
+    b = Bench()
+    b.run(500, 400)
+    seen = []
+    for _ in range(4):
+        b.press(100, 400)
+        seen.append(b.app.screen)
+    assert seen == [1, 2, 0, 1] and not b.app.hold.engaged
+    b.press(3000, 400)
+    assert b.app.hold.engaged and b.app.screen == 1
+    b.press(1100, 400)
+    assert not b.app.hold.engaged
+
+
+def test_commands_alternate_and_keep_below_bridge_rate():
+    b = Bench()
+    b.engage(200)
+    b.port.sent.clear()
+    b.run(6000, 200)
+    assert 9 <= len(b.port.sent) <= 11, len(b.port.sent)
+    assert [c[:2] for c in b.port.sent[:4]] in ([b'1,', b'2,'] * 2, [b'2,', b'1,'] * 2)
+
+
+def test_lost_telemetry_releases_hold():
+    b = Bench()
+    b.engage(200)
+    b.run(3000)
+    assert not b.app.link_ok and not b.app.hold.engaged
+    count = len(b.port.sent)
+    b.run(3000, 200)
+    assert b.app.link_ok and not b.app.hold.engaged and len(b.port.sent) == count
+
+
+def test_all_screens_draw_with_and_without_data():
+    b = Bench()
+    for _ in dashboard.SCREENS:
+        b.run(200)
+        assert any(b.app.display.buffer)
+        b.press(50)
+    for line in (GGA, b'$EXINJ,1,-2,3,1,NA'):
+        b.port.incoming += with_checksum(line) + b'\n'
+    b.app.north = -90.0
+    for _ in dashboard.SCREENS:
+        b.run(500, 400)
+        b.press(50, 400)
+
+
+def test_compass_heading_and_fault():
+    class I2C:
+        broken = False
+
+        def writeto_mem(self, *_):
+            pass
+
+        def readfrom_mem_into(self, address, register, buf):
+            if self.broken:
+                raise OSError(5)
+            buf[:] = struct.pack('>hhh', 0, 7, 100)  # X, Z, Y
+
+    i2c = I2C()
+    b = Bench(LSM303(i2c))
+    b.engage(200)
+    assert abs(b.app.north - 90) < 1e-3
+    i2c.broken = True
+    b.run(1000, 200)
+    assert b.app.north is None and b.app.hold.engaged
+
+
+failed = 0
+for name, test in sorted((n, f) for n, f in globals().items() if n.startswith('test_')):
+    try:
+        test()
+        print('ok  ', name)
+    except Exception as e:
+        failed += 1
+        print('FAIL', name)
+        sys.print_exception(e)
+
+print('{} failed'.format(failed))
+sys.exit(1 if failed else 0)
