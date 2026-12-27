@@ -4,35 +4,9 @@ from serial import Serial
 from serial.serialutil import SerialException
 
 from uavsim.bus import bus
+from uavsim.nmea import generate_nmea_sentences
 
 logger = logging.getLogger(__name__)
-
-
-def _generate_nmea_sentences(telemetry: dict) -> list[str]:
-    from time import gmtime, strftime
-    from decimal import Decimal
-
-    dt = gmtime()
-    t = strftime('%H%M%S', dt)
-    d = strftime('%d%m%y', dt)
-    alt = Decimal(telemetry['altitude-ft']) * Decimal('0.3048')
-    lat = telemetry['latitude-deg']
-    lon = telemetry['longitude-deg']
-    lat_half = 'N' if lat > 0 else 'S'
-    lon_half = 'E' if lon > 0 else 'W'
-    lat = lat * 100 if lat > 0 else lat * -100
-    lon = lon * 100 if lon > 0 else lon * -100
-
-    heading = telemetry['heading-deg']
-    roll_x = telemetry['roll-deg']
-    pitch_y = telemetry['pitch-deg']
-    yaw_z = heading
-    speed_over_ground = telemetry['groundspeed-kt']
-
-    gpgga = f'$GPGGA,{t}.000,{lat:09.4f},{lat_half},{lon:010.4f},{lon_half},1,7,1.15,{alt},M,23.7,M,,*6F'
-    gprmc = f'$GPRMC,{t}.000,A,{lat:09.4f},{lat_half},{lon:010.4f},{lon_half},{speed_over_ground:.2f},267.70,{d},,,A*6D'
-    exinj = f'$EXINJ,{heading},{roll_x},{pitch_y},{yaw_z},NA'
-    return [gpgga, gprmc, exinj]
 
 
 async def run_uav(serial_path: str | None = None):
@@ -69,7 +43,7 @@ async def run_uav(serial_path: str | None = None):
         while True:
             telemetry = await q.get()
             try:
-                sentences = _generate_nmea_sentences(telemetry)
+                sentences = generate_nmea_sentences(telemetry)
             except Exception as e:
                 logger.debug('Failed to build NMEA: %s', e)
                 continue
