@@ -1,4 +1,6 @@
-"""Speed hold: a PID loop from ground speed to throttle."""
+"""Speed hold (ground speed to throttle) and direction hold (position and attitude to aileron)."""
+
+from math import atan2, cos, degrees, radians, sin
 
 
 class SpeedHold:
@@ -45,3 +47,46 @@ class SpeedHold:
             self._integral = integral
 
         return self.throttle
+
+
+def decimal_degrees(angle):
+    """Turns (degrees, minutes, half) from link.parse_angle into signed degrees."""
+    value = angle[0] + angle[1] / 60
+    return -value if angle[2] in 'SW' else value
+
+
+def bearing(lat, lon, to_lat, to_lon):
+    """The initial great circle bearing in degrees, from 0 to 360."""
+    lat, to_lat, dlat, dlon = radians(lat), radians(to_lat), radians(to_lat - lat), radians(to_lon - lon)
+    # This form stays accurate close to the target with the board's 32-bit floats.
+    north = sin(dlat) + 2 * sin(lat) * cos(to_lat) * sin(dlon / 2) ** 2
+    east = sin(dlon) * cos(to_lat)
+    return degrees(atan2(east, north)) % 360
+
+
+def turn(heading, wanted):
+    """The shortest turn in degrees, from -180 to 180. Positive is right."""
+    return (wanted - heading + 180) % 360 - 180
+
+
+def limit(value, largest):
+    return min(largest, max(-largest, value))
+
+
+class DirectionHold:
+    """Banks toward a point. Heading error sets the bank, and bank error sets the aileron."""
+
+    def __init__(self, lat, lon, bank_gain, max_bank, aileron_gain, max_aileron):
+        self.lat = lat
+        self.lon = lon
+        self.bank_gain = bank_gain
+        self.max_bank = max_bank
+        self.aileron_gain = aileron_gain
+        self.max_aileron = max_aileron
+
+    def bearing_from(self, lat, lon):
+        return bearing(decimal_degrees(lat), decimal_degrees(lon), self.lat, self.lon)
+
+    def aileron(self, lat, lon, heading, roll):
+        bank = limit(self.bank_gain * turn(heading, self.bearing_from(lat, lon)), self.max_bank)
+        return limit(self.aileron_gain * (bank - roll), self.max_aileron)

@@ -4,6 +4,7 @@ MAX_LINE = 200
 
 # Command ids understood by uavsim.flightgear.client
 CMD_THROTTLE = (1, 2)
+CMD_AILERON = 3
 
 
 class LineReader:
@@ -126,3 +127,7 @@ def parse(line, telemetry, verify_checksum=False):
 
 def throttle_command(engine, throttle):
     return '{},{:.3f}\n'.format(CMD_THROTTLE[engine], throttle).encode()
+
+
+def aileron_command(aileron):
+    return '{},{:.3f}\n'.format(CMD_AILERON, aileron).encode()

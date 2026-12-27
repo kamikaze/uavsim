@@ -14,7 +14,8 @@ def position(angle):
 
 def flight(display, app):
     t, hold = app.telemetry, app.hold
-    display.text('HDG: ' + number(t.heading, '{:.1f}'), 0, 0, WHITE)
+    target = None if t.lat is None else app.direction.bearing_from(t.lat, t.lon)
+    display.text('HDG: {} ({})'.format(number(t.heading, '{:.1f}'), number(target, '{:.0f}')), 0, 0, WHITE)
     display.text('ALT: ' + number(t.altitude_m, '{:.1f} M'), 0, 8, WHITE)
     display.text('LAT: ' + position(t.lat), 0, 16, WHITE)
     display.text('LON: ' + position(t.lon), 0, 24, WHITE)
