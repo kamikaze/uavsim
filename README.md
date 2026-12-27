@@ -15,6 +15,23 @@ The application is a single-process asyncio program with a lightweight in-memory
 3. Run the app:
    - `uv run -m uavsim`
 
+## Run with Podman
+Build the image, then start it on a Linux desktop with X11 or XWayland:
+
+```sh
+podman build -t uavsim .
+podman run --rm \
+  --network host \
+  --env DISPLAY \
+  --volume /tmp/.X11-unix:/tmp/.X11-unix \
+  --security-opt label=disable \
+  uavsim
+```
+
+- `--network host` lets the app reach FlightGear on 127.0.0.1:5901.
+- For a board, plug it in first and add `--device /dev/ttyACM0 --group-add keep-groups`. Your user needs access to the port, usually through the `dialout` group.
+- If the X server refuses the connection, allow your own user with `xhost +si:localuser:$USER`.
+
 ## Development
 - Source code is under `src/`.
 - Tests are under `tests/` and can be run with `uv run --group testing pytest`.
