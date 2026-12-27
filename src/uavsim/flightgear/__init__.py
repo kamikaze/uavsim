@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import datetime
 import logging
 import sys
@@ -14,7 +13,7 @@ AP_CMD_ENGINE1_THROTTLE = 2
 
 FG_COMMANDS = {
     AP_CMD_ENGINE0_THROTTLE: '/controls/engines/engine[0]/throttle {}',
-    AP_CMD_ENGINE1_THROTTLE: '/controls/engines/engine[1]/throttle {}'
+    AP_CMD_ENGINE1_THROTTLE: '/controls/engines/engine[1]/throttle {}',
 }
 
 LAST_FG_COMMANDS = {}
