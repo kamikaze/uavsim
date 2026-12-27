@@ -61,3 +61,22 @@ jobs:
 
       - name: Run unittests
         run: uv run pytest tests/unit/
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Out Repo
+        uses: actions/checkout@v5
+
+      - name: Build the image
+        run: podman build -t uavsim .
+
+      - name: Start the app on a virtual display
+        run: |
+          Xvfb :99 -ac -screen 0 1280x800x24 &
+          sleep 2
+          podman run --detach --name uavsim --network host --env DISPLAY=:99 \
+            --volume /tmp/.X11-unix:/tmp/.X11-unix --security-opt label=disable uavsim
+          sleep 15
+          podman logs uavsim
+          test "$(podman inspect --format '{{.State.Running}}' uavsim)" = true

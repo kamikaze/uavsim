@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
-import datetime
 import logging
 import sys
-from datetime import UTC
+from datetime import UTC, datetime
 
 logging.basicConfig(stream=sys.stdout, level=logging.DEBUG)
 logger = logging.getLogger(__name__)
@@ -14,7 +12,7 @@ AP_CMD_ENGINE1_THROTTLE = 2
 
 FG_COMMANDS = {
     AP_CMD_ENGINE0_THROTTLE: '/controls/engines/engine[0]/throttle {}',
-    AP_CMD_ENGINE1_THROTTLE: '/controls/engines/engine[1]/throttle {}'
+    AP_CMD_ENGINE1_THROTTLE: '/controls/engines/engine[1]/throttle {}',
 }
 
 LAST_FG_COMMANDS = {}
@@ -47,7 +45,7 @@ def write_nmea(serial_port, line, verbose):
 
 
 def read_fg_telemetry(telnet_client):
-    telemetry = {'dt': datetime.datetime.now(tz=UTC).timestamp()}
+    telemetry = {'dt': datetime.now(tz=UTC).timestamp()}
     telemetry.update(telnet_client.read_fg_data('position'))
     telemetry.update(telnet_client.read_fg_data('orientation/model'))
     telemetry.update(telnet_client.read_fg_data('velocities'))

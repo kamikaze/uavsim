@@ -27,6 +27,7 @@ dependencies = [
     "qasync",
     "h5py",
     "numpy",
+    "pyqtgraph",
     "pyserial",
     "telnetlib3",
 ]
@@ -134,6 +135,9 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["DTZ", "S101"]
+# Flight statistics go to /tmp by design.
+"src/uavsim/__main__.py" = ["S108"]
+"src/uavsim/stats_task.py" = ["S108"]
 
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "double"

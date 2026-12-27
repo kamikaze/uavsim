@@ -4,7 +4,6 @@ import sys
 import h5py
 import numpy as np
 import pyqtgraph as pg
-from qtpy import QtGui
 
 faulthandler.enable()
 
@@ -23,7 +22,7 @@ class HDF5Plot(pg.PlotCurveItem):
         self.hdf5 = np.append(self.hdf5, data) if self.hdf5 is not None else data
         self.update_hdf5_plot()
 
-    def viewRangeChanged(self):
+    def viewRangeChanged(self):  # noqa: N802 (Qt override)
         self.update_hdf5_plot()
 
     def update_hdf5_plot(self):
@@ -60,19 +59,19 @@ class HDF5Plot(pg.PlotCurveItem):
             chunk_size = (1000000 // ds) * ds
 
             while source_ptr < stop - 1:
-                chunk = self.hdf5[source_ptr:min(stop, source_ptr + chunk_size)]
+                chunk = self.hdf5[source_ptr : min(stop, source_ptr + chunk_size)]
                 source_ptr += len(chunk)
 
                 # reshape chunk to be integral multiple of ds
-                chunk = chunk[:(len(chunk) // ds) * ds].reshape(len(chunk) // ds, ds)
+                chunk = chunk[: (len(chunk) // ds) * ds].reshape(len(chunk) // ds, ds)
 
                 # compute max and min
                 chunk_max = chunk.max(axis=1)
                 chunk_min = chunk.min(axis=1)
 
                 # interleave min and max into plot data to preserve envelope shape
-                visible[target_ptr:target_ptr + chunk.shape[0] * 2:2] = chunk_min
-                visible[1 + target_ptr:1 + target_ptr + chunk.shape[0] * 2:2] = chunk_max
+                visible[target_ptr : target_ptr + chunk.shape[0] * 2 : 2] = chunk_min
+                visible[1 + target_ptr : 1 + target_ptr + chunk.shape[0] * 2 : 2] = chunk_max
                 target_ptr += chunk.shape[0] * 2
 
             visible = visible[:target_ptr]
@@ -89,8 +88,6 @@ curve = None
 
 
 def update():
-    global f
-
     current_len = len(curve.hdf5) if curve.hdf5 is not None else 0
     f['telemetry']['block0_values'].refresh()
     curve.append_hdf5(f['telemetry']['block0_values'][current_len:, 1])
@@ -103,12 +100,12 @@ if __name__ == '__main__':
 
         plt = pg.plot()
         plt.setWindowTitle('pyqtgraph example: HDF5 big data')
-        plt.enableAutoRange(True, True)
+        plt.enableAutoRange(x=True, y=True)
         plt.setXRange(5500, 8000)
 
-        fileName = sys.argv[1]
+        file_name = sys.argv[1]
 
-        f = h5py.File(fileName, 'r', swmr=True)
+        f = h5py.File(file_name, 'r', swmr=True)
         curve = HDF5Plot()
         plt.addItem(curve)
 
@@ -117,4 +114,4 @@ if __name__ == '__main__':
         timer.start(50)
 
         if (sys.flags.interactive != 1) or not hasattr(pg.QtCore, 'PYQT_VERSION'):
-            QtGui.QApplication.instance().exec_()
+            pg.exec()
