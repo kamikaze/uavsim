@@ -5,7 +5,8 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 MicroPython release. They were tested against v1.29.0.
 
 The board reads flight data from the simulator over USB and shows it on the OLED. It can also
-hold a speed with the throttles and steer toward a point with the ailerons.
+hold a speed with the throttles, steer toward a point with the ailerons and hold a height with the
+elevator.
 
 ## Wiring
 
@@ -19,18 +20,24 @@ The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
 ## Controls
 
 - **Short press on USR:** next screen (flight data, attitude, compass).
-- **Hold USR for one second:** switch speed and direction hold on or off, both together.
+- **Hold USR for one second:** switch speed, direction and height hold on or off, all together.
 
 The targets are in `board/config.py`: `TARGET_SPEED_KT` is 500 kt, and `TARGET_LAT` and `TARGET_LON`
-are Riga airport. The number in brackets after the heading on the first screen is the direction to it.
+are Riga airport. The height is the one the aircraft has when you switch the holds on. To hold a fixed
+height instead, set `TARGET_ALTITUDE_M` in metres above sea level. On the first screen, the number in
+brackets after the heading is the direction to the airport, and the one after the altitude is the height
+being held.
 
 - The holds need position, speed and attitude. They release when any of these stops for two seconds.
-- On release the ailerons go to the centre and the throttle stays where it was.
+- On release the ailerons go to the centre and the throttle stays where it was. The elevator stays where
+  it kept the aircraft level, so take over the height yourself.
 - The aircraft flies over the target and then turns back toward it, until you switch the holds off.
-- Height is not controlled. Hold it yourself, or with an autopilot in the simulator.
+- Climbs and descents are limited to 10 m/s. The board does not know the height of the ground.
+- Switch off any autopilot in the simulator, because it would move the same controls.
 - Direction hold points the nose at the target, so a crosswind makes the path curve.
 
 Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
+If the nose keeps going up and down, lower `ELEVATOR_PER_PATH_ERROR` and `ELEVATOR_TRIM_RATE` together.
 The PID panel on the map replaces
 the gains until the next reset. The green LED means that data is arriving.
 
@@ -55,7 +62,8 @@ Close `mpremote` before starting the simulator, because both use the same port.
 
 ## Starting FlightGear
 
-Steering needs FlightGear to answer quickly, so start it as described in
+The holds need FlightGear to answer quickly. At its default rate the height can swing by more than
+100 m, so start it as described in
 [docs/board-commands.md](../docs/board-commands.md#starting-flightgear):
 
 ```
@@ -72,7 +80,9 @@ Run the tests with the MicroPython unix port:
 micropython firmware/tests/run.py
 ```
 
-## Known limit
+## Known limits
 
-The simulator does not report the throttle position. Speed hold starts from
-`INITIAL_THROTTLE`, so the throttle can jump when you first switch it on.
+- The simulator does not report the throttle position. Speed hold starts from
+  `INITIAL_THROTTLE`, so the throttle can jump when you first switch it on.
+- It does not report the elevator position either. Height hold starts with the elevator centred, or where
+  the last hold left it. Trim the aircraft for level flight first, or it can lose some height.

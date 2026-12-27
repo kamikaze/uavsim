@@ -32,11 +32,23 @@ MAX_BANK = 25
 AILERON_PER_BANK_ERROR = 0.003
 MAX_AILERON = 0.3
 
+# Height hold. Set the target, in metres above sea level, to None to hold the height at the moment of engaging.
+TARGET_ALTITUDE_M = None
+# Climb rate in m/s per metre of height error, and the fastest climb or descent.
+CLIMB_PER_HEIGHT_ERROR = 0.1
+MAX_CLIMB = 10
+# Elevator per degree of flight path error, how fast the steady elevator follows that error per second,
+# and the largest elevator. Lower the first two if the nose keeps going up and down.
+ELEVATOR_PER_PATH_ERROR = 0.02
+ELEVATOR_TRIM_RATE = 0.002
+MAX_ELEVATOR = 0.3
+
 # Each command takes FlightGear about 60 ms, and telemetry shares that connection.
 THROTTLE_INTERVAL_MS = 600
 AILERON_INTERVAL_MS = 200
-# Release both holds when position, speed or attitude has not arrived for this long.
+ELEVATOR_INTERVAL_MS = 200
+# Release the holds when position, speed or attitude has not arrived for this long.
 TELEMETRY_TIMEOUT_MS = 2000
 
-# Holding the USR button this long switches both holds. A shorter press changes the screen.
+# Holding the USR button this long switches the holds. A shorter press changes the screen.
 LONG_PRESS_MS = 1000

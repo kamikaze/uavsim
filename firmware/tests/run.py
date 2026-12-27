@@ -12,7 +12,7 @@ import config
 import dashboard
 import link
 from app import App
-from control import DirectionHold, SpeedHold, bearing, turn
+from control import DirectionHold, HeightHold, SpeedHold, bearing, turn
 from lsm303 import LSM303
 
 GGA = b'$GPGGA,190518.000,5655.4160,N,02358.2660,E,1,7,1.15,30.4800,M,23.7,M,,*56'
@@ -58,9 +58,10 @@ class Bench:
         self.pressed = False
         self.port = Port()
         self.app = App(self.port, Screen(), lambda: self.pressed, imu, config, lambda: self.now)
+        self.altitude = 3000
 
     def telemetry(self, speed, attitude=(90, 0)):
-        for line in (GGA, RMC % str(speed).encode()):
+        for line in (GGA.replace(b'30.4800', str(self.altitude).encode()), RMC % str(speed).encode()):
             self.port.incoming += with_checksum(line) + b'\n'
         self.port.incoming += '$EXINJ,{0},{1},0,{0},NA\n'.format(*attitude).encode()
 
@@ -81,6 +82,10 @@ class Bench:
         self.run(500, speed)
         self.press(1100, speed)
         assert self.app.hold.engaged
+
+    def sent(self, command):
+        """The values sent for one command id."""
+        return [float(c[2:]) for c in self.port.sent if c[:2] == command + b',']
 
 
 def test_reader_joins_chunks_and_drops_long_lines():
@@ -123,6 +128,7 @@ def test_checksum():
 def test_command_format_matches_bridge():
     assert link.throttle_command(0, 0.5) == b'1,0.500\n'
     assert link.throttle_command(1, 1.0) == b'2,1.000\n'
+    assert link.elevator_command(-0.0584) == b'4,-0.058\n'
 
 
 def test_throttle_stays_in_range_and_does_not_wind_up():
@@ -189,9 +195,10 @@ def test_engines_get_the_same_throttle_and_command_rates_are_limited():
     b.engage(200)
     b.port.sent.clear()
     b.run(6000, 200)
-    throttle = [c for c in b.port.sent if c[:2] != b'3,']
+    throttle = [c for c in b.port.sent if c[:2] in (b'1,', b'2,')]
     assert 18 <= len(throttle) <= 22, len(throttle)
-    assert 28 <= len(b.port.sent) - len(throttle) <= 31, len(b.port.sent)
+    for surface in (b'3', b'4'):
+        assert 28 <= len(b.sent(surface)) <= 31, len(b.sent(surface))
     assert all(a[:2] == b'1,' and b[:2] == b'2,' and a[2:] == b[2:] for a, b in zip(throttle[::2], throttle[1::2]))
 
 
@@ -209,10 +216,10 @@ def test_release_centres_the_ailerons():
     b = Bench()
     b.engage(200)
     b.press(1100, 200)
-    assert not b.app.hold.engaged and b.port.sent[-1] == b'3,0.000\n'
+    assert not b.app.hold.engaged and b.sent(b'3')[-1] == 0
     b.engage(200)
     b.run(3000)
-    assert not b.app.hold.engaged and b.port.sent[-1] == b'3,0.000\n'
+    assert not b.app.hold.engaged and b.sent(b'3')[-1] == 0
 
 
 def test_each_missing_sentence_prevents_and_releases_holds():
@@ -280,6 +287,92 @@ def test_direction_hold_flies_to_the_airport():
                 assert abs(roll) < 35, (start, roll_rate, roll)
             assert closest < 1, (start, roll_rate, closest)
             assert away < 60, (start, roll_rate, away)  # stays near the airport after passing it
+
+
+def height_hold():
+    return HeightHold(config.CLIMB_PER_HEIGHT_ERROR, config.MAX_CLIMB, config.ELEVATOR_PER_PATH_ERROR,
+                      config.ELEVATOR_TRIM_RATE, config.MAX_ELEVATOR)
+
+
+def test_elevator_sign_and_limits():
+    for altitude, sign in ((2990, -1), (3010, 1)):  # positive puts the nose down
+        hold = height_hold()
+        hold.engage(altitude, 3000)
+        assert hold.update(altitude, 500, 0.5) * sign > 0, altitude
+    hold = height_hold()
+    hold.engage(3000)
+    assert hold.target_m == 3000 and hold.update(3000, 500, 0.5) == 0
+    assert hold.update(3010, 500, 0.5) > 0  # climbing away
+    for _ in range(1000):
+        assert abs(hold.update(0, 0, 0.5)) <= config.MAX_ELEVATOR
+
+
+def test_climb_rate_is_limited():
+    hold = height_hold()
+    hold.engage(1000, 3000)
+    assert hold.update(1000 + config.MAX_CLIMB * 0.5, 500, 0.5) == 0  # exactly the largest climb
+    assert hold.update(1000 + config.MAX_CLIMB * 1.5, 500, 0.5) > 0  # twice as fast
+
+
+def test_bunched_altitudes_do_not_kick_the_elevator():
+    # A delayed line arrives together with the next one, during a steady climb of 10 m/s.
+    hold = height_hold()
+    hold.engage(1000, 3000)
+    hold.update(1005, 500, 0.5)
+    assert abs(hold.update(1010, 500, 0.95)) < 0.05
+    assert abs(hold.update(1015, 500, 0.01)) < 0.05
+    assert abs(hold.update(1020, 500, 0.54)) < 0.05
+
+
+def test_height_hold_settles_with_an_aircraft_out_of_trim():
+    """Flight path follows the pitch, the elevator sets the pitch rate, and commands take 0.5 s."""
+    for effect in (30, 60):
+        hold = height_hold()
+        hold.engage(3000)
+        altitude, attack, path, elevators = 3000.0, 0.0, 0.0, [0.0]
+        for i in range(200 * 10):
+            if i % 5 == 0:
+                elevators.append(hold.update(altitude, 500, 0.5))
+                elevators.pop(0)
+            # Needs 0.06 of up elevator to fly level.
+            attack += ((-elevators[0] - 0.06) * effect - attack) * 0.1 / 0.5
+            path += attack * 0.1
+            altitude += 257 * path / 57.3 * 0.1
+            assert abs(altitude - 3000) < 250, (effect, i, altitude)
+            assert i < 1500 or abs(altitude - 3000) < 3, (effect, i, altitude)
+        assert abs(hold.elevator + 0.06) < 0.01
+
+
+def test_app_holds_the_height_at_engaging():
+    b = Bench()
+    b.altitude = 2500
+    b.engage(500)
+    assert b.app.height.target_m == 2500
+    b.run(1000, 500)
+    assert b.sent(b'4') and all(e == 0 for e in b.sent(b'4'))
+    b.altitude = 2480
+    b.run(2000, 500)
+    assert b.sent(b'4')[-1] < 0
+    b.press(1100, 500)
+    b.altitude = 2400
+    b.run(1000, 500)
+    b.engage(500)
+    assert b.app.height.target_m == 2400
+
+
+def test_release_leaves_the_steady_elevator():
+    b = Bench()
+    b.engage(500)
+    b.altitude = 2950
+    b.run(3000, 500)
+    b.run(3000)  # flight data stops
+    steady = b.app.height.elevator
+    assert not b.app.hold.engaged and steady < 0
+    assert abs(b.sent(b'4')[-1] - steady) < 1e-3
+    assert steady > b.sent(b'4')[-2]  # without the correction for the height error
+    b.port.sent.clear()
+    b.run(2000, 500)
+    assert b.sent(b'4') == []
 
 
 def test_all_screens_draw_with_and_without_data():

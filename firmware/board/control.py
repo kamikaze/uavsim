@@ -1,4 +1,4 @@
-"""Speed hold (ground speed to throttle) and direction hold (position and attitude to aileron)."""
+"""Speed hold (throttle), direction hold (aileron) and height hold (elevator)."""
 
 from math import atan2, cos, degrees, radians, sin
 
@@ -90,3 +90,51 @@ class DirectionHold:
     def aileron(self, lat, lon, heading, roll):
         bank = limit(self.bank_gain * turn(heading, self.bearing_from(lat, lon)), self.max_bank)
         return limit(self.aileron_gain * (bank - roll), self.max_aileron)
+
+
+class HeightHold:
+    """Holds an altitude. Height error sets the climb rate, and flight path error sets the elevator."""
+
+    MIN_STEP = 0.1  # Seconds. Altitudes that arrive closer together give a useless climb rate.
+
+    def __init__(self, climb_gain, max_climb, elevator_gain, trim_rate, max_elevator):
+        self.climb_gain = climb_gain
+        self.max_climb = max_climb
+        self.elevator_gain = elevator_gain
+        self.trim_rate = trim_rate
+        self.max_elevator = max_elevator
+        self.target_m = None
+        self.elevator = 0.0
+        self._trim = 0.0
+        self._last_altitude = None
+        self._elapsed = 0.0
+
+    def engage(self, altitude_m, target_m=None):
+        """Holds target_m, or the current altitude, starting from the last steady elevator."""
+        self.target_m = altitude_m if target_m is None else target_m
+        self.elevator = self._trim
+        self._last_altitude = altitude_m
+        self._elapsed = 0.0
+
+    def release(self):
+        """Drops the correction in progress and keeps the elevator that holds the aircraft level."""
+        self.elevator = self._trim
+
+    def update(self, altitude_m, speed_kt, dt):
+        self._elapsed += dt
+
+        if self._elapsed < self.MIN_STEP:
+            return self.elevator
+
+        climb = (altitude_m - self._last_altitude) / self._elapsed
+        wanted = limit(self.climb_gain * (self.target_m - altitude_m), self.max_climb)
+        # As an angle, because the same climb rate needs a steeper path at a lower speed.
+        error = degrees((wanted - climb) / max(speed_kt * 0.5144, 30))
+
+        # Positive elevator puts the nose down.
+        self._trim = limit(self._trim - self.trim_rate * error * self._elapsed, self.max_elevator)
+        self.elevator = limit(self._trim - self.elevator_gain * error, self.max_elevator)
+        self._last_altitude = altitude_m
+        self._elapsed = 0.0
+
+        return self.elevator
