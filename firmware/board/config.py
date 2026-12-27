@@ -23,10 +23,32 @@ MIN_THROTTLE = 0.2
 # The bridge does not report the throttle position, so speed hold starts from this value.
 INITIAL_THROTTLE = 0.6
 
-# The bridge reads at most one line every 500 ms, so send slower than that.
-COMMAND_INTERVAL_MS = 600
-# Release speed hold when no speed has arrived for this long.
+# Direction hold: steer to this point. Decimal degrees, south and west are negative.
+TARGET_LAT, TARGET_LON = 56.92361, 23.97111  # Riga airport (EVRA)
+# Degrees of bank per degree of heading error, and the steepest bank.
+BANK_PER_HEADING_ERROR = 1.0
+MAX_BANK = 25
+# Aileron per degree of bank error, and the largest aileron. Lower the first if the aircraft rocks.
+AILERON_PER_BANK_ERROR = 0.003
+MAX_AILERON = 0.3
+
+# Height hold. Set the target, in metres above sea level, to None to hold the height at the moment of engaging.
+TARGET_ALTITUDE_M = None
+# Climb rate in m/s per metre of height error, and the fastest climb or descent.
+CLIMB_PER_HEIGHT_ERROR = 0.1
+MAX_CLIMB = 10
+# Elevator per degree of flight path error, how fast the steady elevator follows that error per second,
+# and the largest elevator. Lower the first two if the nose keeps going up and down.
+ELEVATOR_PER_PATH_ERROR = 0.02
+ELEVATOR_TRIM_RATE = 0.002
+MAX_ELEVATOR = 0.3
+
+# Each command takes FlightGear about 60 ms, and telemetry shares that connection.
+THROTTLE_INTERVAL_MS = 600
+AILERON_INTERVAL_MS = 200
+ELEVATOR_INTERVAL_MS = 200
+# Release the holds when position, speed or attitude has not arrived for this long.
 TELEMETRY_TIMEOUT_MS = 2000
 
-# Holding the USR button this long switches speed hold. A shorter press changes the screen.
+# Holding the USR button this long switches the holds. A shorter press changes the screen.
 LONG_PRESS_MS = 1000

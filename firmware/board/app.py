@@ -1,10 +1,10 @@
-"""Ties the link, speed hold and dashboard together. Hardware is passed in."""
+"""Ties the link, the holds and the dashboard together. Hardware is passed in."""
 
 import time
 
 import dashboard
 import link
-from control import SpeedHold
+from control import DirectionHold, HeightHold, SpeedHold
 
 
 class App:
@@ -19,15 +19,32 @@ class App:
         self.telemetry = link.Telemetry()
         self.hold = SpeedHold(config.KP, config.KI, config.KD, config.INITIAL_THROTTLE, config.MIN_THROTTLE)
         self.hold.target_kt = config.TARGET_SPEED_KT
+        self.direction = DirectionHold(
+            config.TARGET_LAT,
+            config.TARGET_LON,
+            config.BANK_PER_HEADING_ERROR,
+            config.MAX_BANK,
+            config.AILERON_PER_BANK_ERROR,
+            config.MAX_AILERON,
+        )
+        self.height = HeightHold(
+            config.CLIMB_PER_HEIGHT_ERROR,
+            config.MAX_CLIMB,
+            config.ELEVATOR_PER_PATH_ERROR,
+            config.ELEVATOR_TRIM_RATE,
+            config.MAX_ELEVATOR,
+        )
         self.north = None
         self.screen = 0
         self.link_ok = False
 
         now = ticks_ms()
         self._last_speed_at = now
-        self._last_command_at = now
+        self._received_at = {}  # sentence name: time
+        self._last_throttle_at = now
+        self._last_aileron_at = now
+        self._last_elevator_at = now
         self._last_draw_at = now
-        self._next_engine = 0
         self._pressed_at = None
         self._long_press_done = False
 
@@ -37,7 +54,9 @@ class App:
 
         if self.link_ok and time.ticks_diff(now, self._last_speed_at) > self.config.TELEMETRY_TIMEOUT_MS:
             self.link_ok = False
-            self.hold.release()
+
+        if self.hold.engaged and not self._can_hold(now):
+            self._release()
 
         self._check_button(now)
         self._send(now)
@@ -67,39 +86,68 @@ class App:
 
             if isinstance(result, tuple):
                 self.hold.set_gains(*result)
-            elif result == '$GPRMC':
+            elif result:
+                if result == '$GPGGA' and self.hold.engaged:
+                    dt = time.ticks_diff(now, self._received_at[result]) / 1000
+                    self.height.update(self.telemetry.altitude_m, self.telemetry.speed_kt, dt)
+                self._received_at[result] = now
+
+            if result == '$GPRMC':
                 dt = time.ticks_diff(now, self._last_speed_at) / 1000
                 self._last_speed_at = now
                 self.link_ok = True
                 self.hold.update(self.telemetry.speed_kt, dt)
 
     def _check_button(self, now):
-        """A short press shows the next screen. A long press switches speed hold."""
+        """A short press shows the next screen. A long press switches the holds."""
         if self.button():
             if self._pressed_at is None:
                 self._pressed_at = now
                 self._long_press_done = False
             elif not self._long_press_done and time.ticks_diff(now, self._pressed_at) >= self.config.LONG_PRESS_MS:
                 self._long_press_done = True
-                self._switch_hold()
+                self._switch_hold(now)
         elif self._pressed_at is not None:
             if not self._long_press_done:
                 self.screen = (self.screen + 1) % len(dashboard.SCREENS)
             self._pressed_at = None
 
-    def _switch_hold(self):
+    def _can_hold(self, now):
+        """True while position, speed and attitude all keep arriving."""
+        return all(
+            name in self._received_at
+            and time.ticks_diff(now, self._received_at[name]) <= self.config.TELEMETRY_TIMEOUT_MS
+            for name in ('$GPGGA', '$GPRMC', '$EXINJ')
+        )
+
+    def _release(self):
+        self.hold.release()
+        self.height.release()
+        # The simulator keeps the last values, so centre the ailerons and leave the elevator steady.
+        self.port.write(link.aileron_command(0))
+        self.port.write(link.elevator_command(self.height.elevator))
+
+    def _switch_hold(self, now):
         if self.hold.engaged:
-            self.hold.release()
-        elif self.link_ok:
+            self._release()
+        elif self._can_hold(now):
             self.hold.engage(self.telemetry.speed_kt, self.config.TARGET_SPEED_KT)
+            self.height.engage(self.telemetry.altitude_m, self.config.TARGET_ALTITUDE_M)
 
     def _send(self, now):
         if not self.hold.engaged:
             return
 
-        if time.ticks_diff(now, self._last_command_at) < self.config.COMMAND_INTERVAL_MS:
-            return
+        if time.ticks_diff(now, self._last_throttle_at) >= self.config.THROTTLE_INTERVAL_MS:
+            self._last_throttle_at = now
+            for engine in range(len(link.CMD_THROTTLE)):  # Together, or uneven thrust turns the aircraft.
+                self.port.write(link.throttle_command(engine, self.hold.throttle))
 
-        self._last_command_at = now
-        self.port.write(link.throttle_command(self._next_engine, self.hold.throttle))
-        self._next_engine = 1 - self._next_engine
+        if time.ticks_diff(now, self._last_aileron_at) >= self.config.AILERON_INTERVAL_MS:
+            self._last_aileron_at = now
+            t = self.telemetry
+            self.port.write(link.aileron_command(self.direction.aileron(t.lat, t.lon, t.heading, t.roll)))
+
+        if time.ticks_diff(now, self._last_elevator_at) >= self.config.ELEVATOR_INTERVAL_MS:
+            self._last_elevator_at = now
+            self.port.write(link.elevator_command(self.height.elevator))
