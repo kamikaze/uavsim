@@ -1,6 +1,6 @@
 """The screens. They draw on a 256x64 greyscale display: 32 characters by 8 rows."""
 
-from control import decimal_degrees
+from control import bearing, decimal_degrees
 from route import distance
 
 WHITE = 15
@@ -26,16 +26,19 @@ def waypoint_km(app):
 
 
 def flight(display, app):
-    t, hold = app.telemetry, app.hold
-    target = None if t.lat is None else app.direction.bearing_from(t.lat, t.lon)
+    t, energy = app.telemetry, app.energy
+    target = None
+    if t.lat is not None:
+        lat, lon, _ = app.route.waypoint()
+        target = bearing(decimal_degrees(t.lat), decimal_degrees(t.lon), lat, lon)
     display.text('HDG: {} ({})'.format(number(t.heading, '{:.1f}'), number(target, '{:.0f}')), 0, 0, WHITE)
     display.text('ALT: {} ({}) M'.format(
-        number(t.altitude_m, '{:.1f}'), number(app.height.target_m, '{:.0f}')), 0, 8, WHITE)
+        number(t.altitude_m, '{:.1f}'), number(energy.target_m, '{:.0f}')), 0, 8, WHITE)
     display.text('LAT: ' + position(t.lat), 0, 16, WHITE)
     display.text('LON: ' + position(t.lon), 0, 24, WHITE)
     display.text('SPD: {} ({}) KTS'.format(
-        number(t.speed_kt, '{:.1f}'), number(hold.target_kt, '{:.0f}')), 0, 32, WHITE)
-    display.text('P{:.5f} I{:.5f} D{:.5f}'.format(hold.kp, hold.ki, hold.kd), 0, 40, WHITE)
+        number(t.speed_kt, '{:.1f}'), number(energy.target_kt, '{:.0f}')), 0, 32, WHITE)
+    display.text('P{:.5f} I{:.5f} D{:.5f}'.format(energy.kp, energy.ki, energy.kd), 0, 40, WHITE)
     waypoint = 'WP {}/{} {} KM'.format(
         app.route.index + 1, len(app.route.waypoints), number(waypoint_km(app), '{:.0f}'))
     display.text('UTC: {:8}  {}'.format(t.time or '--', waypoint), 0, 48, WHITE)
@@ -69,9 +72,9 @@ def draw(display, app):
         display.fill_rect(192, 0, 64, 9, WHITE)
         display.text('NO DATA', 196, 1, 0)
     else:
-        display.text('HOLD' if app.hold.engaged else 'MANUAL', 196, 1, WHITE)
+        display.text('HOLD' if app.energy.engaged else 'MANUAL', 196, 1, WHITE)
 
     # Throttle bar
     display.rect(0, 58, 256, 6, GREY)
-    display.fill_rect(0, 58, int(256 * app.hold.throttle), 6, WHITE if app.hold.engaged else GREY)
+    display.fill_rect(0, 58, int(256 * app.energy.throttle), 6, WHITE if app.energy.engaged else GREY)
     display.show()
