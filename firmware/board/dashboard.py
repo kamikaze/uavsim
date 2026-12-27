@@ -1,0 +1,60 @@
+"""The screens. They draw on a 256x64 greyscale display: 32 characters by 8 rows."""
+
+WHITE = 15
+GREY = 6
+
+
+def number(value, pattern):
+    return '--' if value is None else pattern.format(value)
+
+
+def position(angle):
+    return '--' if angle is None else '{:3d} {:07.4f} {}'.format(*angle)
+
+
+def flight(display, app):
+    t, hold = app.telemetry, app.hold
+    display.text('HDG: ' + number(t.heading, '{:.1f}'), 0, 0, WHITE)
+    display.text('ALT: ' + number(t.altitude_m, '{:.1f} M'), 0, 8, WHITE)
+    display.text('LAT: ' + position(t.lat), 0, 16, WHITE)
+    display.text('LON: ' + position(t.lon), 0, 24, WHITE)
+    display.text('SPD: {} ({}) KTS'.format(
+        number(t.speed_kt, '{:.1f}'), number(hold.target_kt, '{:.0f}')), 0, 32, WHITE)
+    display.text('P{:.5f} I{:.5f} D{:.5f}'.format(hold.kp, hold.ki, hold.kd), 0, 40, WHITE)
+    display.text('UTC: ' + (t.time or '--'), 0, 48, WHITE)
+
+
+def attitude(display, app):
+    t = app.telemetry
+    display.text('ROLL:  ' + number(t.roll, '{:.1f}'), 0, 0, WHITE)
+    display.text('PITCH: ' + number(t.pitch, '{:.1f}'), 0, 8, WHITE)
+    display.text('YAW:   ' + number(t.yaw, '{:.1f}'), 0, 16, WHITE)
+
+
+def compass(display, app):
+    north = app.north
+    display.text('N: ' + number(north, '{:.1f}'), 0, 0, WHITE)
+
+    if north is not None:
+        w = int(north / 2)
+        display.fill_rect(127 + min(w, 0), 40, abs(w), 8, WHITE)
+
+
+SCREENS = (flight, attitude, compass)
+
+
+def draw(display, app):
+    display.fill(0)
+    SCREENS[app.screen](display, app)
+
+    # Status, the same on every screen
+    if not app.link_ok:
+        display.fill_rect(192, 0, 64, 9, WHITE)
+        display.text('NO DATA', 196, 1, 0)
+    else:
+        display.text('HOLD' if app.hold.engaged else 'MANUAL', 196, 1, WHITE)
+
+    # Throttle bar
+    display.rect(0, 58, 256, 6, GREY)
+    display.fill_rect(0, 58, int(256 * app.hold.throttle), 6, WHITE if app.hold.engaged else GREY)
+    display.show()
