@@ -44,3 +44,5 @@ key.priv
 key.pub
 node.pid
 *.qmlc
+.coverage
+*.egg-info/
