@@ -5,7 +5,7 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 MicroPython release. They were tested against v1.29.0.
 
 The board reads flight data from the simulator over USB and shows it on the OLED. It can also
-hold a speed with the throttles, steer toward a point with the ailerons and hold a height with the
+hold a speed with the throttles, fly a route of waypoints with the ailerons and hold a height with the
 elevator.
 
 ## Wiring
@@ -22,24 +22,49 @@ The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
 - **Short press on USR:** next screen (flight data, attitude, compass).
 - **Hold USR for one second:** switch speed, direction and height hold on or off, all together.
 
-The targets are in `board/config.py`: `TARGET_SPEED_KT` is 500 kt, and `TARGET_LAT` and `TARGET_LON`
-are Riga airport. The height is the one the aircraft has when you switch the holds on. To hold a fixed
-height instead, set `TARGET_ALTITUDE_M` in metres above sea level. On the first screen, the number in
-brackets after the heading is the direction to the airport, and the one after the altitude is the height
-being held.
+The settings are in `board/config.py`. `TARGET_SPEED_KT` is 500 kt, and `WAYPOINTS` is the
+[route](#route). The height is the one the aircraft has when you switch the holds on, until a waypoint gives
+another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
+
+On the first screen, the number in brackets after the heading is the direction to the waypoint, and the one
+after the altitude is the height being held. The line with the time also shows the waypoint and the distance
+to it, for example `WP 2/3 45 KM`.
 
 - The holds need position, speed and attitude. They release when any of these stops for two seconds.
 - On release the ailerons go to the centre and the throttle stays where it was. The elevator stays where
   it kept the aircraft level, so take over the height yourself.
-- The aircraft flies over the target and then turns back toward it, until you switch the holds off.
 - Climbs and descents are limited to 10 m/s. The board does not know the height of the ground.
 - Switch off any autopilot in the simulator, because it would move the same controls.
-- Direction hold points the nose at the target, so a crosswind makes the path curve.
+- Direction hold points the nose at the waypoint, so a crosswind makes the path curve.
 
 Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
 If the nose keeps going up and down, lower `ELEVATOR_PER_PATH_ERROR` and `ELEVATOR_TRIM_RATE` together.
 The PID panel on the map replaces
 the gains until the next reset. The green LED means that data is arriving.
+
+## Route
+
+`WAYPOINTS` lists the points to fly to, in order. Each one has a latitude and a longitude in decimal
+degrees and a height in metres above sea level:
+
+```python
+WAYPOINTS = (
+    (57.2, 23.0, 3500),
+    (57.2, 24.0, None),  # keeps 3500 m
+    (56.92361, 23.97111, 2500),
+)
+```
+
+- The aircraft starts to climb or descend to a waypoint's height as soon as it sets off toward it.
+  `None` keeps the height.
+- It turns toward the next waypoint early enough to roll out on the new leg, so it cuts the corner. At
+  500 kt a turn has a radius of about 14.5 km, and a right angle passes about 6 km inside the waypoint.
+- It skips a waypoint that is too close to the side to turn to. At 500 kt, keep waypoints at least 30 km apart.
+- It flies over the last waypoint and then turns back toward it, until you switch the holds off.
+- When you switch the holds off and on again, the route continues with the same waypoint. Reset the board
+  to start from the first one.
+
+The route itself is in `board/route.py`. Like `board/control.py`, it does not touch the hardware.
 
 ## Installing
 

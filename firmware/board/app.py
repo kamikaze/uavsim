@@ -1,10 +1,11 @@
-"""Ties the link, the holds and the dashboard together. Hardware is passed in."""
+"""Ties the link, the route, the holds and the dashboard together. Hardware is passed in."""
 
 import time
 
 import dashboard
 import link
-from control import DirectionHold, HeightHold, SpeedHold
+from control import DirectionHold, HeightHold, SpeedHold, decimal_degrees
+from route import Route
 
 
 class App:
@@ -19,9 +20,11 @@ class App:
         self.telemetry = link.Telemetry()
         self.hold = SpeedHold(config.KP, config.KI, config.KD, config.INITIAL_THROTTLE, config.MIN_THROTTLE)
         self.hold.target_kt = config.TARGET_SPEED_KT
+        self.route = Route(config.WAYPOINTS, config.MAX_BANK, config.ARRIVAL_M)
+        lat, lon, _ = self.route.waypoint()
         self.direction = DirectionHold(
-            config.TARGET_LAT,
-            config.TARGET_LON,
+            lat,
+            lon,
             config.BANK_PER_HEADING_ERROR,
             config.MAX_BANK,
             config.AILERON_PER_BANK_ERROR,
@@ -88,6 +91,7 @@ class App:
                 self.hold.set_gains(*result)
             elif result:
                 if result == '$GPGGA' and self.hold.engaged:
+                    self._follow_route()
                     dt = time.ticks_diff(now, self._received_at[result]) / 1000
                     self.height.update(self.telemetry.altitude_m, self.telemetry.speed_kt, dt)
                 self._received_at[result] = now
@@ -97,6 +101,14 @@ class App:
                 self._last_speed_at = now
                 self.link_ok = True
                 self.hold.update(self.telemetry.speed_kt, dt)
+
+    def _follow_route(self):
+        t = self.telemetry
+
+        if self.route.update(decimal_degrees(t.lat), decimal_degrees(t.lon), t.heading, t.speed_kt):
+            self.direction.lat, self.direction.lon, height = self.route.waypoint()
+            if height is not None:
+                self.height.target_m = height
 
     def _check_button(self, now):
         """A short press shows the next screen. A long press switches the holds."""
@@ -132,7 +144,8 @@ class App:
             self._release()
         elif self._can_hold(now):
             self.hold.engage(self.telemetry.speed_kt, self.config.TARGET_SPEED_KT)
-            self.height.engage(self.telemetry.altitude_m, self.config.TARGET_ALTITUDE_M)
+            height = self.route.height()
+            self.height.engage(self.telemetry.altitude_m, self.config.TARGET_ALTITUDE_M if height is None else height)
 
     def _send(self, now):
         if not self.hold.engaged:

@@ -1,5 +1,8 @@
 """The screens. They draw on a 256x64 greyscale display: 32 characters by 8 rows."""
 
+from control import decimal_degrees
+from route import distance
+
 WHITE = 15
 GREY = 6
 
@@ -10,6 +13,16 @@ def number(value, pattern):
 
 def position(angle):
     return '--' if angle is None else '{:3d} {:07.4f} {}'.format(*angle)
+
+
+def waypoint_km(app):
+    t = app.telemetry
+
+    if t.lat is None:
+        return None
+
+    lat, lon, _ = app.route.waypoint()
+    return distance(decimal_degrees(t.lat), decimal_degrees(t.lon), lat, lon) / 1000
 
 
 def flight(display, app):
@@ -23,7 +36,9 @@ def flight(display, app):
     display.text('SPD: {} ({}) KTS'.format(
         number(t.speed_kt, '{:.1f}'), number(hold.target_kt, '{:.0f}')), 0, 32, WHITE)
     display.text('P{:.5f} I{:.5f} D{:.5f}'.format(hold.kp, hold.ki, hold.kd), 0, 40, WHITE)
-    display.text('UTC: ' + (t.time or '--'), 0, 48, WHITE)
+    waypoint = 'WP {}/{} {} KM'.format(
+        app.route.index + 1, len(app.route.waypoints), number(waypoint_km(app), '{:.0f}'))
+    display.text('UTC: {:8}  {}'.format(t.time or '--', waypoint), 0, 48, WHITE)
 
 
 def attitude(display, app):
