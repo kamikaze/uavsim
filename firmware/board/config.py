@@ -13,15 +13,33 @@ IMU_I2C_BUS = 2
 # Drop position and speed sentences that have a wrong NMEA checksum.
 VERIFY_CHECKSUM = True
 
-# Speed hold. Gains are throttle fraction per knot, and the map's PID panel replaces them.
-# Set the target to None to hold the speed at the moment of engaging.
+# Speed and height hold work together (total energy control): the throttle corrects both errors, and the
+# elevator holds the height, or gives some of it up for speed when the throttle is at a limit.
+# Set a target to None to hold the speed, or the height in metres above sea level, at the moment of engaging.
+# A height in the route comes before TARGET_ALTITUDE_M.
 TARGET_SPEED_KT = 500
-KP = 0.4
-KI = 0.2
-KD = 0.1
+TARGET_ALTITUDE_M = None
+# Throttle per knot of energy error, per knot and second, and per knot per second. The map's PID panel
+# replaces these. With the height right, the energy error is the speed error.
+KP = 0.05
+KI = 0.002
+KD = 0.02
 MIN_THROTTLE = 0.2
-# The bridge does not report the throttle position, so speed hold starts from this value.
+# The bridge does not report the throttle position, so the throttle starts from this value.
 INITIAL_THROTTLE = 0.6
+# How fast errors of speed and height are corrected, per second.
+ERROR_GAIN = 0.1
+# The fastest climb or descent in m/s, and the fastest change of speed in m/s per second.
+MAX_CLIMB = 10
+MAX_ACCELERATION = 1.0
+# When the throttle can't keep the speed in a climb or descent, the elevator starts to help within this many
+# seconds, by climbing or descending more slowly.
+TRADE_SECONDS = 5
+# Elevator per degree of flight path error, how fast the steady elevator follows that error per second,
+# and the largest elevator. Lower the first two if the nose keeps going up and down.
+ELEVATOR_PER_PATH_ERROR = 0.02
+ELEVATOR_TRIM_RATE = 0.002
+MAX_ELEVATOR = 0.3
 
 # Route: fly to these points in order, then stay around the last one. At least one is needed.
 # Latitude and longitude in decimal degrees, south and west are negative. The third value is the height
@@ -33,26 +51,17 @@ WAYPOINTS = (
 )
 # A waypoint counts as reached at this distance in metres, or earlier when the next leg needs a turn.
 ARRIVAL_M = 1000
+# Turns start this many seconds earlier, the time the aircraft needs to reach its bank.
+ROLL_SECONDS = 5
 
-# Direction hold.
-# Degrees of bank per degree of heading error, and the steepest bank.
-BANK_PER_HEADING_ERROR = 1.0
+# Following the line between waypoints (L1 guidance). A shorter period corrects faster, but the aircraft
+# weaves when it is too short for the delay of the flight data. Raise the damping if it overshoots the line.
+L1_PERIOD = 100
+L1_DAMPING = 0.9
 MAX_BANK = 25
 # Aileron per degree of bank error, and the largest aileron. Lower the first if the aircraft rocks.
 AILERON_PER_BANK_ERROR = 0.003
 MAX_AILERON = 0.3
-
-# Height hold, until the route gives a height. Set the target, in metres above sea level, to None to hold
-# the height at the moment of engaging.
-TARGET_ALTITUDE_M = None
-# Climb rate in m/s per metre of height error, and the fastest climb or descent.
-CLIMB_PER_HEIGHT_ERROR = 0.1
-MAX_CLIMB = 10
-# Elevator per degree of flight path error, how fast the steady elevator follows that error per second,
-# and the largest elevator. Lower the first two if the nose keeps going up and down.
-ELEVATOR_PER_PATH_ERROR = 0.02
-ELEVATOR_TRIM_RATE = 0.002
-MAX_ELEVATOR = 0.3
 
 # Each command takes FlightGear about 60 ms, and telemetry shares that connection.
 THROTTLE_INTERVAL_MS = 600

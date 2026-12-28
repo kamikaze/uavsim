@@ -1,52 +1,9 @@
-"""Speed hold (throttle), direction hold (aileron) and height hold (elevator)."""
+"""Total energy control: speed and height together, with the throttle and the elevator. No hardware here."""
 
 from math import atan2, cos, degrees, radians, sin
 
-
-class SpeedHold:
-    def __init__(self, kp, ki, kd, initial_throttle, min_throttle=0.0):
-        self.kp = kp
-        self.ki = ki
-        self.kd = kd
-        self.min_throttle = min_throttle
-        self.engaged = False
-        self.target_kt = None
-        self.throttle = initial_throttle
-        self._integral = 0.0
-        self._last_speed = None
-
-    def set_gains(self, kp, ki, kd):
-        self.kp, self.ki, self.kd = kp, ki, kd
-
-    def engage(self, speed_kt, target_kt=None):
-        """Holds target_kt, or the current speed, starting from the last throttle used."""
-        self.target_kt = speed_kt if target_kt is None else target_kt
-        self._integral = self.throttle
-        self._last_speed = speed_kt
-        self.engaged = True
-
-    def release(self):
-        """Stops controlling. The throttle stays where it is."""
-        self.engaged = False
-
-    def update(self, speed_kt, dt):
-        if not self.engaged or dt <= 0:
-            return self.throttle
-
-        error = self.target_kt - speed_kt
-        # Derivative of the speed, not the error, so a new target causes no kick.
-        rate = (speed_kt - self._last_speed) / dt
-        self._last_speed = speed_kt
-
-        integral = self._integral + self.ki * error * dt
-        wanted = self.kp * error + integral - self.kd * rate
-        self.throttle = min(1.0, max(self.min_throttle, wanted))
-
-        # Anti-windup: only integrate at a limit if that moves away from it.
-        if wanted == self.throttle or (wanted > 1.0) != (error > 0):
-            self._integral = integral
-
-        return self.throttle
+GRAVITY = 9.81
+MS_PER_KNOT = 0.5144
 
 
 def decimal_degrees(angle):
@@ -73,68 +30,135 @@ def limit(value, largest):
     return min(largest, max(-largest, value))
 
 
-class DirectionHold:
-    """Banks toward a point. Heading error sets the bank, and bank error sets the aileron."""
+class Reference:
+    """Moves to the target at a limited rate, so that the controls follow a path the aircraft can fly."""
 
-    def __init__(self, lat, lon, bank_gain, max_bank, aileron_gain, max_aileron):
-        self.lat = lat
-        self.lon = lon
-        self.bank_gain = bank_gain
-        self.max_bank = max_bank
-        self.aileron_gain = aileron_gain
-        self.max_aileron = max_aileron
+    def __init__(self, gain, max_rate):
+        self.gain = gain
+        self.max_rate = max_rate
+        self.value = 0.0
+        self.rate = 0.0
 
-    def bearing_from(self, lat, lon):
-        return bearing(decimal_degrees(lat), decimal_degrees(lon), self.lat, self.lon)
+    def start(self, value):
+        self.value = value
+        self.rate = 0.0
 
-    def aileron(self, lat, lon, heading, roll):
-        bank = limit(self.bank_gain * turn(heading, self.bearing_from(lat, lon)), self.max_bank)
-        return limit(self.aileron_gain * (bank - roll), self.max_aileron)
+    def update(self, target, actual, dt):
+        self.rate = limit(self.gain * (target - self.value), self.max_rate)
+        # Never far ahead of an aircraft that can't keep up.
+        self.value = actual + limit(self.value + self.rate * dt - actual, self.max_rate / self.gain)
 
 
-class HeightHold:
-    """Holds an altitude. Height error sets the climb rate, and flight path error sets the elevator."""
+class EnergyHold:
+    """Holds speed and height.
 
-    MIN_STEP = 0.1  # Seconds. Altitudes that arrive closer together give a useless climb rate.
+    The throttle controls the total energy: speed error plus height error. So a climb adds power before the
+    aircraft slows down. The elevator controls the height. When the throttle is at a limit and can't correct
+    the energy, the elevator also controls the balance: the aircraft climbs or descends less to keep its
+    speed. It never climbs or descends only to correct the speed.
+    """
 
-    def __init__(self, climb_gain, max_climb, elevator_gain, trim_rate, max_elevator):
-        self.climb_gain = climb_gain
-        self.max_climb = max_climb
-        self.elevator_gain = elevator_gain
-        self.trim_rate = trim_rate
-        self.max_elevator = max_elevator
+    MIN_STEP = 0.1  # Seconds. Flight data that arrives closer together gives useless rates.
+    MIN_SPEED = 30  # m/s. Keeps the angles finite.
+    CATCH_UP = 1.1  # Times the largest climb rate, or the aircraft would stay behind for the whole climb.
+
+    def __init__(self, config):
+        self.set_gains(config.KP, config.KI, config.KD)
+        self.min_throttle = config.MIN_THROTTLE
+        self.elevator_gain = config.ELEVATOR_PER_PATH_ERROR
+        self.trim_rate = config.ELEVATOR_TRIM_RATE
+        self.max_elevator = config.MAX_ELEVATOR
+        self.error_gain = config.ERROR_GAIN
+        self.trade_seconds = config.TRADE_SECONDS
+        self._speed_ref = Reference(config.ERROR_GAIN, config.MAX_ACCELERATION)
+        self._height_ref = Reference(config.ERROR_GAIN, config.MAX_CLIMB)
+        self.engaged = False
+        self.target_kt = config.TARGET_SPEED_KT
         self.target_m = None
+        self.throttle = config.INITIAL_THROTTLE
         self.elevator = 0.0
+        self._integral = 0.0
         self._trim = 0.0
-        self._last_altitude = None
+        self._trade = 0.0  # From 0, only height, to 1, speed counts as much.
+        self._last_speed = 0.0
+        self._last_altitude = 0.0
         self._elapsed = 0.0
 
-    def engage(self, altitude_m, target_m=None):
-        """Holds target_m, or the current altitude, starting from the last steady elevator."""
+    def set_gains(self, kp, ki, kd):
+        """Throttle per knot of energy error, per knot and second, and per knot per second."""
+        self.kp, self.ki, self.kd = kp, ki, kd
+
+    def engage(self, speed_kt, altitude_m, target_kt=None, target_m=None):
+        """Holds the targets, or the current speed and height, starting from the last throttle and trim."""
+        self.target_kt = speed_kt if target_kt is None else target_kt
         self.target_m = altitude_m if target_m is None else target_m
-        self.elevator = self._trim
+        self._last_speed = speed_kt * MS_PER_KNOT
         self._last_altitude = altitude_m
+        self._speed_ref.start(self._last_speed)
+        self._height_ref.start(altitude_m)
+        self._integral = self.throttle
+        self.elevator = self._trim
         self._elapsed = 0.0
+        self._trade = 0.0
+        self.engaged = True
 
     def release(self):
-        """Drops the correction in progress and keeps the elevator that holds the aircraft level."""
+        """Leaves the throttle where it is and the elevator where it keeps the aircraft level."""
+        self.engaged = False
         self.elevator = self._trim
 
-    def update(self, altitude_m, speed_kt, dt):
+    def update(self, speed_kt, altitude_m, dt):
+        """Sets throttle and elevator from new flight data, dt seconds after the last."""
         self._elapsed += dt
 
-        if self._elapsed < self.MIN_STEP:
-            return self.elevator
+        if not self.engaged or self._elapsed < self.MIN_STEP:
+            return
 
-        climb = (altitude_m - self._last_altitude) / self._elapsed
-        wanted = limit(self.climb_gain * (self.target_m - altitude_m), self.max_climb)
-        # As an angle, because the same climb rate needs a steeper path at a lower speed.
-        error = degrees((wanted - climb) / max(speed_kt * 0.5144, 30))
+        dt, self._elapsed = self._elapsed, 0.0
+        speed = speed_kt * MS_PER_KNOT
+        self._speed_ref.update(self.target_kt * MS_PER_KNOT, speed, dt)
+        self._height_ref.update(self.target_m, altitude_m, dt)
 
-        # Positive elevator puts the nose down.
-        self._trim = limit(self._trim - self.trim_rate * error * self._elapsed, self.max_elevator)
-        self.elevator = limit(self._trim - self.elevator_gain * error, self.max_elevator)
+        acceleration = (speed - self._last_speed) / dt
+        climb = (altitude_m - self._last_altitude) / dt
+        self._last_speed = speed
         self._last_altitude = altitude_m
-        self._elapsed = 0.0
+        speed_error = self._speed_ref.value - speed
+        height_error = self._height_ref.value - altitude_m
+        speed_rate_error = self._speed_ref.rate - acceleration
 
-        return self.elevator
+        # Height in units of speed: the change of speed that has the same energy.
+        speed = max(speed, self.MIN_SPEED)
+        per_metre = GRAVITY / speed
+        limited = self._set_throttle(
+            (speed_error + per_metre * height_error) / MS_PER_KNOT,
+            (speed_rate_error + per_metre * (self._height_ref.rate - climb)) / MS_PER_KNOT,
+            dt,
+        )
+        step = dt / self.trade_seconds
+        self._trade = min(1.0, max(0.0, self._trade + (step if limited else -step)))
+
+        fastest = self.CATCH_UP * self._height_ref.max_rate
+        wanted = limit(self._height_ref.rate + self.error_gain * height_error, fastest)
+        # The climb rate to give up for speed, but never more than all of it.
+        given = self._trade * (speed_rate_error + self.error_gain * speed_error) / per_metre
+        given = min(max(given, min(wanted, 0)), max(wanted, 0))
+        # As an angle, because the same climb rate needs a steeper path at a lower speed.
+        self._set_elevator(degrees((wanted - given - climb) / speed), dt)
+
+    def _set_throttle(self, error_kt, rate_error_kt, dt):
+        """Returns True when the throttle is at a limit and can't correct the error."""
+        integral = self._integral + self.ki * error_kt * dt
+        wanted = self.kp * error_kt + integral + self.kd * rate_error_kt
+        self.throttle = min(1.0, max(self.min_throttle, wanted))
+
+        # Anti-windup: only integrate at a limit if that moves away from it.
+        if wanted == self.throttle or (wanted > 1.0) != (error_kt > 0):
+            self._integral = integral
+
+        return wanted != self.throttle and (wanted > 1.0) == (error_kt > 0)
+
+    def _set_elevator(self, path_error, dt):
+        # Positive elevator puts the nose down.
+        self._trim = limit(self._trim - self.trim_rate * path_error * dt, self.max_elevator)
+        self.elevator = limit(self._trim - self.elevator_gain * path_error, self.max_elevator)
