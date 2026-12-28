@@ -5,7 +5,7 @@ The application is a single-process asyncio program with a lightweight in-memory
 
 ## Prerequisites
 - Python 3.14.x
-- Optional: FlightGear (fgfs) running with telnet on 127.0.0.1:5901
+- Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1.8 or later, [started with telnet](docs/board-commands.md#starting-flightgear) on 127.0.0.1:5901
 - Optional: a PyBoard on USB. The app finds it by its USB id (`f055:9800`, the official MicroPython firmware in its default mode), also when it is plugged in later or reconnected.
 
 ## Setup with uv (recommended)
