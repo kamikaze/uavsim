@@ -1,6 +1,9 @@
-from time import gmtime, strftime
+import math
+from datetime import datetime
 
 FEET_TO_METRES = 0.3048
+MS_PER_KNOT = 0.514444
+SLOWEST_COURSE = 0.3  # m/s
 
 
 def checksum(body: str) -> int:
@@ -27,41 +30,27 @@ def split_sentence(line: str) -> list[str] | None:
 
 
 def format_angle(value: float, degree_digits: int, halves: str) -> str:
-    """Converts decimal degrees to NMEA (d)ddmm.mmmm and a hemisphere letter."""
-    # Work in whole 1/10000 minutes, so that rounding can never give 60 minutes.
-    units = round(abs(value) * 60 * 10000)
-    degrees, units = divmod(units, 60 * 10000)
+    """Converts decimal degrees to NMEA (d)ddmm.mmmmm and a hemisphere letter."""
+    # Work in whole 1/100000 minutes, so that rounding can never give 60 minutes.
+    units = round(abs(value) * 60 * 100000)
+    degrees, units = divmod(units, 60 * 100000)
     half = halves[0] if value >= 0 else halves[1]
 
-    return f'{degrees:0{degree_digits}d}{units / 10000:07.4f},{half}'
+    return f'{degrees:0{degree_digits}d}{units / 100000:08.5f},{half}'
 
 
-def gps_sentences(telemetry: dict) -> list[str]:
-    dt = gmtime()
-    t = strftime('%H%M%S', dt)
-    d = strftime('%d%m%y', dt)
-    alt = telemetry['altitude-ft'] * FEET_TO_METRES
-    lat = format_angle(telemetry['latitude-deg'], 2, 'NS')
-    lon = format_angle(telemetry['longitude-deg'], 3, 'EW')
-    speed = telemetry['groundspeed-kt']
-    course = telemetry['track-deg'] % 360
-
-    return [
-        add_checksum(f'GPGGA,{t}.000,{lat},{lon},1,7,1.15,{alt:.2f},M,23.7,M,,'),
-        add_checksum(f'GPRMC,{t}.000,A,{lat},{lon},{speed:.2f},{course:.2f},{d},,,A'),
-    ]
-
-
-def attitude_sentences(telemetry: dict) -> list[str]:
-    """Airspeed and height above the ground, then attitude.
-
-    The board acts on a set when the attitude arrives, so that comes last.
-    """
-    heading = telemetry['heading-deg']
-    above_ground = telemetry.get('altitude-agl-ft')
-    height = '' if above_ground is None else f'{above_ground * FEET_TO_METRES:.2f}'
+def gps_sentences(
+    latitude: float, longitude: float, altitude_m: float, north: float, east: float, now: datetime
+) -> list[str]:
+    """One fix as a GPS receiver sends it. North and east are the speed over the ground in m/s."""
+    # GN means that the receiver uses more than one satellite system.
+    at = f'{now:%H%M%S}.{now.microsecond // 1000:03d}'
+    place = f'{format_angle(latitude, 2, "NS")},{format_angle(longitude, 3, "EW")}'
+    speed = math.hypot(north, east)
+    # Receivers leave the course out when it is only noise.
+    course = f'{math.degrees(math.atan2(east, north)) % 360:.2f}' if speed > SLOWEST_COURSE else ''
 
     return [
-        add_checksum(f'EXAIR,{telemetry["airspeed-kt"]:.2f},{height}'),
-        add_checksum(f'EXINJ,{heading:.3f},{telemetry["roll-deg"]:.3f},{telemetry["pitch-deg"]:.3f},{heading:.3f},NA'),
+        add_checksum(f'GNRMC,{at},A,{place},{speed / MS_PER_KNOT:.3f},{course},{now:%d%m%y},,,A'),
+        add_checksum(f'GNGGA,{at},{place},1,12,0.80,{altitude_m:.1f},M,23.7,M,,'),
     ]

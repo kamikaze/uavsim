@@ -2,11 +2,13 @@ import pytest
 
 from uavsim.board import (
     BoardState,
+    Estimate,
     Message,
     Parameter,
     PlannedRunway,
     RoutePoint,
     Runway,
+    Version,
     Waypoint,
     parameter_request,
     parse_report,
@@ -50,9 +52,31 @@ def test_runway_and_message():
     assert parse_report(add_checksum('EXMSG,No thrust')) == Message('No thrust')
 
 
+def test_version_and_estimate():
+    assert parse_report(add_checksum('EXVER,1,imu,gps')) == Version(1, ('imu', 'gps'))
+    assert parse_report(add_checksum('EXVER,2')) == Version(2, ())
+
+    line = add_checksum('EXEST,-1.50,2.25,359.00,500.00,300.1,,12.5,5630.00000N,2115.00000W,010001,7')
+    assert parse_report(line) == Estimate(-1.5, 2.25, 359, 500, 300.1, None, 12.5, 56.5, -21.25, ('compass', 'gps'), 7)
+
+    unknown = parse_report(add_checksum('EXEST,,,,,,,,,,111111,0'))
+    assert (unknown.roll_deg, unknown.latitude, len(unknown.faults)) == (None, None, 6)
+
+
 @pytest.mark.parametrize(
     'body',
-    ['EXSTA,1', 'EXPAR,KP,x,0,1,0,0', 'EXWPT,1,3,a,b,', 'EXRWY,X,,,,,,,', 'EXRWY,A,B,x,1,1,1,1,1', 'GPGGA,1', ''],
+    [
+        'EXSTA,1',
+        'EXVER,x',
+        'EXEST,,,,,,,,,,11,0',
+        'EXEST,,,,,,,,5N,,000000,0',
+        'EXPAR,KP,x,0,1,0,0',
+        'EXWPT,1,3,a,b,',
+        'EXRWY,X,,,,,,,',
+        'EXRWY,A,B,x,1,1,1,1,1',
+        'GPGGA,1',
+        '',
+    ],
 )
 def test_unknown_reports(body):
     assert parse_report(add_checksum(body)) is None

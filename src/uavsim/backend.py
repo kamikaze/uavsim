@@ -3,6 +3,7 @@
 import time
 from dataclasses import asdict, astuple
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
@@ -11,18 +12,25 @@ from uavsim.board import (
     ARRIVAL,
     DEPARTURE,
     MAX_WAYPOINTS,
+    VERSION,
     BoardState,
+    Estimate,
     Message,
     Parameter,
     PlannedRunway,
     Report,
     RoutePoint,
     Runway,
+    Version,
 )
 from uavsim.bus import bus
+from uavsim.sensors import CONDITIONS, NAMES, WORKING
 from uavsim.storage import scenarios_dir
 
-# The board reports twice per second while it receives flight data.
+if TYPE_CHECKING:
+    from uavsim.uav_task import Check
+
+# The board reports twice per second.
 BOARD_SILENT_AFTER = 3
 
 
@@ -44,6 +52,8 @@ class Backend(QObject):
     parameters_changed = Signal()
     route_changed = Signal()
     scenarios_changed = Signal()
+    sensors_changed = Signal()
+    check_changed = Signal()
     message = Signal(str)
 
     def __init__(self, directory: Path | None = None):
@@ -58,7 +68,11 @@ class Backend(QObject):
         self._new_route = []
         self._route = []
         self._runways: dict[str, Runway | None] = {}
-        self._gps_lost = False
+        self._sensors = dict.fromkeys(NAMES, WORKING)
+        self._sensor_errors = 1.0
+        self._exact = True
+        self._version: Version | None = None
+        self._check = {}
         self._delay = 0.0
         self._recorder: scenario.ScenarioRecorder | None = None
         self._player: scenario.ScenarioPlayer | None = None
@@ -82,9 +96,10 @@ class Backend(QObject):
             return 'Not connected'
 
         if self._heard():
-            return 'Connected'
+            old = self._version is not None and self._version.number != VERSION
+            return 'Connected, other version' if old else 'Connected'
 
-        return 'Connected, but silent' if self._simulator_connected else 'Connected, no flight data'
+        return 'Connected, but silent'
 
     def _get_parameters(self) -> list:
         return [asdict(parameter) for parameter in self._parameters.values()]
@@ -112,8 +127,29 @@ class Backend(QObject):
     def _get_playing(self) -> bool:
         return self._player is not None
 
-    def _get_gps_lost(self) -> bool:
-        return self._gps_lost
+    def _get_sensors(self) -> list:
+        """Every sensor, its condition in the simulation, and what the board thinks of it."""
+        simulated = NAMES if self._version is None else self._version.simulated
+        faults = self._get_check().get('faults', ())
+
+        return [
+            {
+                'name': name,
+                'condition': CONDITIONS.index(condition),
+                'simulated': name in simulated,
+                'fault': name in faults,
+            }
+            for name, condition in self._sensors.items()
+        ]
+
+    def _get_sensor_errors(self) -> float:
+        return self._sensor_errors
+
+    def _get_exact(self) -> bool:
+        return self._exact
+
+    def _get_check(self) -> dict:
+        return self._check if self._heard() else {}
 
     def _get_delay(self) -> float:
         return self._delay
@@ -129,7 +165,10 @@ class Backend(QObject):
     scenarios = Property('QVariantList', _get_scenarios, notify=scenarios_changed)
     recording = Property(bool, _get_recording, notify=scenarios_changed)
     playing = Property(bool, _get_playing, notify=scenarios_changed)
-    gps_lost = Property(bool, _get_gps_lost, notify=scenarios_changed)
+    sensors = Property('QVariantList', _get_sensors, notify=sensors_changed)
+    sensor_errors = Property(float, _get_sensor_errors, notify=scenarios_changed)
+    exact = Property(bool, _get_exact, notify=scenarios_changed)
+    check = Property('QVariantMap', _get_check, notify=check_changed)
     delay = Property(float, _get_delay, notify=scenarios_changed)
 
     # What arrives from the simulator and the board
@@ -157,6 +196,8 @@ class Backend(QObject):
             self._route = []
             self._runways = {}
             self._board_state = {}
+            self._version = None
+            self._set_check({})
             self.parameters_changed.emit()
             self.route_changed.emit()
 
@@ -178,8 +219,24 @@ class Backend(QObject):
                 self.route_changed.emit()
             case Message():
                 self.message.emit(report.text)
+            case Version():
+                self._version = report
+                self.sensors_changed.emit()
+            case Estimate():
+                pass  # The check has the interesting part.
 
         self.board_changed.emit()
+
+    def set_check(self, check: Check) -> None:
+        self._set_check(asdict(check))
+
+    def _set_check(self, check: dict) -> None:
+        before, self._check = self._check, check
+        self.check_changed.emit()
+
+        # Not every time, or a list that is open in the window would close.
+        if before.get('faults') != check.get('faults'):
+            self.sensors_changed.emit()
 
     def _add_route_point(self, point: RoutePoint) -> None:
         if point.number <= 1:
@@ -197,6 +254,7 @@ class Backend(QObject):
     def refresh(self) -> None:
         """The board status depends on the time, so QML calls this once per second."""
         self.board_changed.emit()
+        self.check_changed.emit()
 
     # What the window can do
 
@@ -210,8 +268,14 @@ class Backend(QObject):
 
     def _publish(self, action: dict) -> None:
         match action:
-            case {'action': 'gps', 'lost': lost}:
-                self._gps_lost = lost
+            case {'action': 'sensor', 'name': name, 'condition': condition}:
+                self._sensors[name] = condition
+                self.sensors_changed.emit()
+            case {'action': 'sensor_errors', 'scale': scale}:
+                self._sensor_errors = scale
+                self.scenarios_changed.emit()
+            case {'action': 'exact', 'on': on}:
+                self._exact = on
                 self.scenarios_changed.emit()
             case {'action': 'delay', 'seconds': seconds}:
                 self._delay = seconds
@@ -291,15 +355,25 @@ class Backend(QObject):
         plan = _plan_action(self._get_route(), self._get_departure(), self._get_arrival()) if known else {}
 
         try:
-            start = scenario.start_actions(
-                self._telemetry, parameters, plan, gps_lost=self._gps_lost, delay=self._delay
-            )
+            start = scenario.start_actions(self._telemetry, parameters, plan, self._faults())
         except KeyError:
             self.message.emit('A scenario needs flight data from FlightGear')
             return
 
         self._recorder = scenario.ScenarioRecorder(start, self._telemetry['elapsed-sec'])
         self.scenarios_changed.emit()
+
+    def _faults(self) -> list[dict]:
+        return [
+            *({'action': 'sensor', 'name': name, 'condition': condition} for name, condition in self._sensors.items()),
+            {'action': 'sensor_errors', 'scale': self._sensor_errors},
+            {'action': 'delay', 'seconds': self._delay},
+            {'action': 'exact', 'on': self._exact},
+        ]
+
+    @Slot(str, int)
+    def set_sensor(self, name: str, condition: int) -> None:
+        self.act({'action': 'sensor', 'name': name, 'condition': CONDITIONS[condition]})
 
     @Slot(str)
     def save_scenario(self, name: str) -> None:

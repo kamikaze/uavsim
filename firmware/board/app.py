@@ -1,47 +1,73 @@
-"""Ties the link, the route, the holds and the dashboard together. Hardware is passed in."""
+"""Ties the link, the sensors, the autopilot and the dashboard together. Hardware is passed in."""
 
 import time
 
 import dashboard
 import link
+import sensors
 from control import control_reach, limit
 from parameters import LIMITS, allowed
-from pilot import ON_GROUND, Pilot
+from pilot import Pilot
 from runway import Runway
 
 
+class Controls:
+    """All controls of the aircraft. Throttle, gear, flaps and brakes are from 0 to 1, the others from -1 to 1.
+
+    None for one that the pilot has not touched. A positive elevator puts the nose down, the others turn to the right.
+    """
+
+    throttle = aileron = elevator = rudder = 0.0
+    gear = flaps = brakes = None
+
+
+class SimulatedServos:
+    """Sends the controls to the app, which moves the aircraft in the simulator."""
+
+    def __init__(self, port, motion):
+        self._port = port
+        self._motion = motion
+        self._number = 0
+
+    def write(self, controls):
+        self._number += 1
+        self._port.write(link.controls_message(self._number, getattr(self._motion, 'number', 0), controls))
+
+
 class App:
-    def __init__(self, port, display, button, imu, config, ticks_ms=time.ticks_ms):
+    ON_GROUND = 4  # How much stronger the ailerons work
+
+    def __init__(self, port, display, button, config, sources=None, servos=None, ticks_ms=time.ticks_ms):
+        """The app simulates every sensor that has no source here, and the servos when there are none."""
         self.port = port
         self.display = display
         self.button = button
-        self.imu = imu
         self.config = config
         self.ticks_ms = ticks_ms
         self.defaults = {name: getattr(config, name) for name, _, _ in LIMITS}
         self.reader = link.LineReader()
-        self.telemetry = link.Telemetry()
+        self.sources = sources or {}
+        self.simulated = [name for name in sensors.NAMES if name not in self.sources]
+        self.boxes = {name: sensors.Mailbox(0.02 if name == sensors.IMU else 0) for name in self.simulated}
+        self.sources.update(self.boxes)
+        self.sensors = sensors.Sensors(config, self.sources)
+        self.telemetry = self.sensors.state
+        self.servos = servos or SimulatedServos(port, self.sources[sensors.IMU])
+        self.controls = Controls()
         self.pilot = Pilot(config)
         self.energy = self.pilot.energy
         self.route = self.pilot.route
         self.runways = {link.DEPARTURE: config.DEPARTURE, link.ARRIVAL: config.ARRIVAL}
-        self._last_set = None  # The flight data used last
         self._replies = []  # Requests to answer, one in each step so that the control loop goes on
         self._new_route = []
         self._new_runways = {}
-        self.north = None
         self.screen = 0
         self.link_ok = False
 
         now = ticks_ms()
-        self._last_speed_at = now
-        self._last_update_at = now
-        self._received_at = {}  # sentence name: time
-        self._last_throttle_at = now
-        self._last_aileron_at = now
-        self._last_elevator_at = now
-        self._last_rudder_at = now
+        self._flown = 0.0  # Seconds since the controls were moved
         self._last_state_at = now
+        self._last_estimate_at = now
         self._last_draw_at = now
         self._pressed_at = None
         self._long_press_done = False
@@ -49,77 +75,65 @@ class App:
     def step(self):
         now = self.ticks_ms()
         self._receive(now)
-
-        if self.link_ok and time.ticks_diff(now, self._last_speed_at) > self.config.TELEMETRY_TIMEOUT_MS:
-            self.link_ok = False
+        self._flown += self.sensors.poll(now)
+        self.link_ok = self.sensors.recent(sensors.GPS, now) or self.sensors.recent(sensors.EXACT, now)
 
         if self.pilot.on and not self._can_hold(now):
             self._release()
 
         self._check_button(now)
-        self._send(now)
+
+        # In time with the motion sensor, so that the controls follow new data at once. The time in the simulator can
+        # stand still, and then nothing changes here either.
+        if self._flown * 1000 >= self.config.CONTROL_INTERVAL_MS - 1:
+            dt, self._flown = self._flown, 0.0
+            self.sensors.update_state(now)
+            if self.pilot.on:
+                self.pilot.update(self.telemetry, dt)
+                self._move_controls()  # Also after a landing, for the last time
+
         self._report(now)
 
         if time.ticks_diff(now, self._last_draw_at) >= self.config.OLED_REFRESH_MS:
             self._last_draw_at = now
-            self._read_compass()
             dashboard.draw(self.display, self)
 
-    def _read_compass(self):
-        if self.imu is None:
-            return
-
-        try:
-            self.north = self.imu.heading()
-        except OSError:
-            self.north = None  # A loose wire must not stop the control loop.
-
     def _receive(self, now):
-        data = self.port.read(256)
+        data = self.port.read(512)
 
         if not data:
             return
 
         for line in self.reader.feed(data):
-            result = link.parse(line, self.telemetry, self.config.VERIFY_CHECKSUM)
+            if line[:1] == b'#':
+                self._handle_message(line, now)
+            elif line[:2] == b'$G':
+                if sensors.GPS in self.boxes:
+                    self.boxes[sensors.GPS].put(None, line)
+            elif line[:1] == b'$':
+                request = link.parse_request(line)
+                if request:
+                    self._handle_request(*request)
 
-            if isinstance(result, tuple):
-                self._handle_request(*result)
-            elif result:
-                self._received_at[result] = now
+    def _handle_message(self, line, now):
+        message = link.unpack(line)
 
-            if result == '$GPRMC':
-                self._last_speed_at = now
-                self.link_ok = True
-            elif result == '$EXINJ' and self._can_hold(now):  # The last one of each set.
-                self._update(now)
-
-    def _update(self, now):
-        """Applies one set of position, speed and attitude."""
-        t = self.telemetry
-        dt = time.ticks_diff(now, self._last_update_at) / 1000
-        self._last_update_at = now
-        current = (t.lat, t.lon, t.altitude_m, t.speed_kt, t.heading, t.roll, t.pitch)
-
-        # The simulator is paused, so the errors must not add up. An aircraft
-        # on the ground stands still too.
-        if current == self._last_set and self.pilot.phase not in ON_GROUND:
+        if message is None:
             return
 
-        self._last_set = current
-
-        if not self._recent('$EXAIR', now):
-            t.airspeed_kt = t.height_m = None
-
-        if self.pilot.on:
-            self.pilot.update(t, dt)
-            if not self.pilot.on:  # The aircraft has landed and stands still.
-                self._send_all()
+        kind, number, data = message
+        if kind == link.PAUSED:
+            self.sensors.wait(now)
+        elif kind == link.EXACT:
+            if self.config.CONTROLS == 'app':  # Never on a real aircraft
+                self.sensors.exact(data, now)
+        elif kind < len(sensors.NAMES) and sensors.NAMES[kind] in self.boxes:
+            self.boxes[sensors.NAMES[kind]].put(number, data)
 
     def _handle_request(self, kind, *args):
         """Answers the app, or changes a setting or the route for it."""
         if kind == 'get':
-            self._replies = [('parameter', name) for name, _, _ in LIMITS]
+            self._replies = [('version', None)] + [('parameter', name) for name, _, _ in LIMITS]
             self._reply_plan()
         elif kind == 'set':
             name, value = args
@@ -184,6 +198,8 @@ class App:
             kind, item = self._replies.pop(0)
             if kind == 'parameter':
                 self.port.write(link.parameter_line(item, getattr(self.config, item), self.defaults[item]))
+            elif kind == 'version':
+                self.port.write(link.version_line(self.simulated))
             elif kind == 'runway':
                 self.port.write(link.runway_line(item, self.runways[item]))
             elif item < len(self.pilot.waypoints):
@@ -194,9 +210,12 @@ class App:
         elif self.pilot.message:
             self.port.write(link.message_line(self.pilot.message))
             self.pilot.message = None
-        elif self._recent('$EXINJ', now) and time.ticks_diff(now, self._last_state_at) >= self.config.STATE_INTERVAL_MS:
+        elif time.ticks_diff(now, self._last_state_at) >= self.config.STATE_INTERVAL_MS:
             self._last_state_at = now
             self.port.write(link.state_line(self))
+        elif time.ticks_diff(now, self._last_estimate_at) >= self.config.ESTIMATE_INTERVAL_MS:
+            self._last_estimate_at = now
+            self.port.write(link.estimate_line(self.sensors, now))
 
     def _check_button(self, now):
         """A short press shows the next screen. A long press switches the holds."""
@@ -213,70 +232,34 @@ class App:
             self._pressed_at = None
 
     def _can_hold(self, now):
-        """True while position, speed and attitude all keep arriving."""
-        return all(self._recent(name, now) for name in ('$GPGGA', '$GPRMC', '$EXINJ'))
-
-    def _recent(self, name, now):
-        received_at = self._received_at.get(name)
-        return received_at is not None and time.ticks_diff(now, received_at) <= self.config.TELEMETRY_TIMEOUT_MS
+        """True while position, speed and attitude are known."""
+        return self.sensors.ready(now)
 
     def _release(self):
-        """Hands the aircraft over. The simulator keeps the last values, so this sends the final ones."""
+        """Hands the aircraft over. The controls keep their last position, so this sets the final ones."""
         self.pilot.release()
-        self._send_all()
+        self._move_controls()
 
     def _switch_hold(self, now):
         if self.pilot.on:
             self._release()
         elif self._can_hold(now):
-            if not self._recent('$EXAIR', now):
-                self.telemetry.airspeed_kt = self.telemetry.height_m = None
+            self.sensors.update_state(now)
             self.pilot.engage(self.telemetry)
+        else:
+            self.pilot.message = 'Wait for attitude, position and speed'
 
-    def _write(self, number, value):
-        self.port.write(link.command(number, value))
+    def _move_controls(self):
+        pilot, energy, controls = self.pilot, self.energy, self.controls
+        controls.throttle, controls.elevator, controls.rudder = energy.throttle, energy.elevator, pilot.rudder
+        controls.gear, controls.flaps, controls.brakes = pilot.gear, pilot.flaps, pilot.brakes
+        controls.aileron = self._aileron() if pilot.on else 0
+        self.servos.write(controls)
 
-    def _send(self, now):
-        if not self.pilot.on:
-            return
-
-        if time.ticks_diff(now, self._last_throttle_at) >= self.config.THROTTLE_INTERVAL_MS:
-            self._last_throttle_at = now
-            self._send_slow()
-
-        if time.ticks_diff(now, self._last_aileron_at) >= self.config.AILERON_INTERVAL_MS:
-            self._last_aileron_at = now
-            self._send_aileron()
-
-        if time.ticks_diff(now, self._last_elevator_at) >= self.config.ELEVATOR_INTERVAL_MS:
-            self._last_elevator_at = now
-            self._write(link.CMD_ELEVATOR, self.energy.elevator)
-
-        if time.ticks_diff(now, self._last_rudder_at) >= self.config.RUDDER_INTERVAL_MS:
-            self._last_rudder_at = now
-            self._write(link.CMD_RUDDER, self.pilot.rudder)
-
-    def _send_all(self):
-        self._send_slow()
-        self._send_aileron()
-        self._write(link.CMD_ELEVATOR, self.energy.elevator)
-        self._write(link.CMD_RUDDER, self.pilot.rudder)
-
-    def _send_slow(self):
-        """Throttle, gear, flaps and brakes."""
-        for engine in link.CMD_THROTTLE:  # Together, or uneven thrust turns the aircraft.
-            self._write(engine, self.energy.throttle)
-
-        pilot = self.pilot
-        for number, value in ((link.CMD_GEAR, pilot.gear), (link.CMD_FLAPS, pilot.flaps), (link.CMD_BRAKES, pilot.brakes)):
-            if value is not None:
-                self._write(number, value)
-
-    def _send_aileron(self):
-        aileron = 0
-        if self.pilot.on:
-            c, t = self.config, self.telemetry
-            reach = control_reach(t.airspeed_kt, c.CONTROL_SPEED_KT)
-            aileron = self.pilot.roll_trim + reach * c.AILERON_PER_BANK_ERROR * (self.pilot.bank - t.roll)
-            aileron = limit(aileron, min(1, c.MAX_AILERON * reach))
-        self._write(link.CMD_AILERON, aileron)
+    def _aileron(self):
+        c, t = self.config, self.telemetry
+        reach = control_reach(self.pilot.airspeed, c.CONTROL_SPEED_KT)
+        if self.pilot.on_ground:
+            reach *= self.ON_GROUND  # A crosswind must not lift a wing.
+        aileron = self.pilot.roll_trim + reach * c.AILERON_PER_BANK_ERROR * (self.pilot.bank - t.roll)
+        return limit(aileron, min(1, c.MAX_AILERON * reach))

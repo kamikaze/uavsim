@@ -56,6 +56,7 @@ def run_map(extra_tasks=None):
         ('sim.connected', backend.set_simulator_connected),
         ('board.connected', backend.set_board_connected),
         ('board.report', backend.add_report),
+        ('board.check', backend.set_check),
     ):
         _keep(loop.create_task(_pass_on(topic, handle)))
 

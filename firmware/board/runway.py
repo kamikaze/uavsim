@@ -13,7 +13,7 @@ def split(angle):
 
 
 def signed(angle):
-    """The same from (degrees, minutes, half) in link.parse_angle."""
+    """The same from (degrees, minutes, half) in the flight state."""
     sign = -1 if angle[2] in 'SW' else 1
     return sign * angle[0], sign * angle[1]
 
@@ -49,7 +49,7 @@ class Runway:
         return north * METRES_PER_MINUTE, east * METRES_PER_MINUTE * cos(radians(middle))
 
     def locate(self, lat, lon):
-        """Metres past the start and metres to the right, for a position from link.parse_angle."""
+        """Metres past the start and metres to the right, for a position from the flight state."""
         return self._turned(*self._offset(signed(lat), signed(lon)))
 
     def place(self, lat, lon):

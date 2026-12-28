@@ -4,8 +4,9 @@ import pytest
 
 from uavsim import backend as backend_module
 from uavsim import scenario
-from uavsim.board import Message, Parameter, PlannedRunway, RoutePoint, Runway, Waypoint
+from uavsim.board import VERSION, Message, Parameter, PlannedRunway, RoutePoint, Runway, Version, Waypoint
 from uavsim.bus import TopicBus
+from uavsim.uav_task import Check
 
 FLIGHT = {
     'elapsed-sec': 100.0,
@@ -92,7 +93,8 @@ def test_scenario_repeats_the_start_and_the_changes(backend, actions, tmp_path):
     backend.play_scenario('engine out')
     begin = actions()
     assert [action['action'] for action in begin] == [
-        'scenario', 'engine', 'gps', 'delay', 'wind', 'parameter', 'parameter', 'route', 'start',
+        'scenario', 'engine', *['sensor'] * 6, 'sensor_errors', 'delay', 'exact', 'wind',
+        'parameter', 'parameter', 'route', 'start',
     ]  # fmt: skip
     assert begin[1]['running'] is True
     assert begin[-1]['altitude_m'] == pytest.approx(3048)
@@ -103,6 +105,50 @@ def test_scenario_repeats_the_start_and_the_changes(backend, actions, tmp_path):
     backend.set_telemetry(FLIGHT | {'elapsed-sec': 905.0})
     assert actions() == [{'action': 'engine', 'index': 0, 'running': False}]
     assert not backend.playing
+
+
+def test_scenario_brings_back_the_condition_of_the_sensors(backend, actions):
+    backend.set_sensor('gps', 1)
+    backend.act({'action': 'sensor_errors', 'scale': 2.0})
+    assert backend.exact
+    backend.act({'action': 'exact', 'on': False})
+    backend.record_scenario()
+    backend.save_scenario('faults')
+    backend.set_sensor('gps', 0)
+    actions()
+    backend.play_scenario('faults')
+    begin = actions()
+
+    assert {'action': 'sensor', 'name': 'gps', 'condition': 'silent'} in begin
+    assert {'action': 'sensor', 'name': 'imu', 'condition': 'working'} in begin
+    assert {'action': 'sensor_errors', 'scale': 2.0} in begin
+    assert {'action': 'exact', 'on': False} in begin
+    assert not backend.exact
+    assert [sensor['condition'] for sensor in backend.sensors] == [0, 0, 0, 0, 0, 1]
+
+
+def test_old_scenario_with_a_lost_gps_still_works(tmp_path):
+    scenario.save(
+        tmp_path, 'old', [{'at': 0, 'action': 'gps', 'lost': True}, {'at': 5, 'action': 'gps', 'lost': False}]
+    )
+
+    assert scenario.load(tmp_path, 'old') == [
+        {'at': 0, 'action': 'sensor', 'name': 'gps', 'condition': 'silent'},
+        {'at': 5, 'action': 'sensor', 'name': 'gps', 'condition': 'working'},
+    ]
+
+
+def test_real_and_failed_sensors_are_shown(backend):
+    backend.add_report(Version(VERSION, ('imu', 'gps')))
+    backend.set_check(Check(0.5, None, 0, 0, 0, 0, 0, ('compass',), 0, 12.0))
+
+    assert [sensor['name'] for sensor in backend.sensors if sensor['simulated']] == ['imu', 'gps']
+    assert [sensor['name'] for sensor in backend.sensors if sensor['fault']] == ['compass']
+    assert backend.check['delay_ms'] == 12
+    assert backend.board_status == 'Connected'
+
+    backend.add_report(Version(0, ()))
+    assert backend.board_status == 'Connected, other version'
 
 
 def test_damaged_or_missing_scenario_only_shows_a_message(backend, actions, tmp_path):

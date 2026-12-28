@@ -1,10 +1,15 @@
 import asyncio
 import logging
+from contextlib import suppress
+from typing import TYPE_CHECKING
 
 from uavsim.bus import bus
-from uavsim.flightgear import actions
+from uavsim.flightgear import actions, truth
 from uavsim.flightgear.client import TelnetClient
 from uavsim.nmea import FEET_TO_METRES
+
+if TYPE_CHECKING:
+    from uavsim import sensors
 
 logger = logging.getLogger(__name__)
 
@@ -12,6 +17,8 @@ CONNECT_RETRY_DELAY = 5
 TELEMETRY_INTERVAL = 0.05
 # FlightGear answers nothing while it loads scenery. After this long it is more likely gone.
 ANSWER_TIMEOUT = 10
+# After this long without motion over UDP, the telemetry has to do.
+MOTION_TIMEOUT = 1
 # For putting the aircraft on a runway
 ABOVE_RUNWAY_M = 100
 SCENERY_INTERVAL = 1.5
@@ -19,14 +26,35 @@ SCENERY_TIMEOUT = 60
 DROP_M = 2  # Aircraft have their centre at different heights above the wheels.
 
 
-async def _forward_uav_cmd(client: TelnetClient, queue: asyncio.Queue) -> None:
-    while True:
-        line = await queue.get()
+class MotionSource:
+    """Publishes the motion of the aircraft from the best source that there is."""
 
-        try:
-            client.send_command(line)
-        except ValueError as e:
-            logger.debug('%s', e)
+    def __init__(self):
+        self._received_at = -MOTION_TIMEOUT
+
+    def add(self, motion: sensors.Motion) -> None:
+        if not self.direct:
+            logger.info('FlightGear sends the motion of the aircraft with every frame')
+
+        self._received_at = asyncio.get_running_loop().time()
+        bus.publish('sim.motion', motion)
+
+    @property
+    def direct(self) -> bool:
+        return asyncio.get_running_loop().time() - self._received_at < MOTION_TIMEOUT
+
+    def add_telemetry(self, telemetry: dict) -> None:
+        # FlightGear sends nothing while it is paused, but then nothing moves either.
+        if self.direct or telemetry.get('paused'):
+            return
+
+        with suppress(KeyError):
+            bus.publish('sim.motion', truth.motion(telemetry))
+
+
+async def _forward_controls(client: TelnetClient, queue: asyncio.Queue) -> None:
+    while True:
+        client.send_controls(await queue.get())
 
 
 async def _place_on_runway(client: TelnetClient, action: dict, latest: dict) -> None:
@@ -51,7 +79,7 @@ async def _place_on_runway(client: TelnetClient, action: dict, latest: dict) -> 
     exact = (latest['altitude-ft'] - latest['altitude-agl-ft']) * FEET_TO_METRES
     client.set_properties(actions.stand(*place, exact + DROP_M, action['heading_deg']))
     client.set_properties(actions.run_engines(latest))
-    client.forget_commands()
+    client.forget_controls()
 
 
 async def _forward_actions(client: TelnetClient, queue: asyncio.Queue, latest: dict) -> None:
@@ -70,7 +98,7 @@ async def _forward_actions(client: TelnetClient, queue: asyncio.Queue, latest: d
 
         if properties:
             client.set_properties(properties)
-            client.forget_commands()
+            client.forget_controls()
 
 
 async def _request_telemetry(client: TelnetClient) -> None:
@@ -79,7 +107,7 @@ async def _request_telemetry(client: TelnetClient) -> None:
         await asyncio.sleep(TELEMETRY_INTERVAL)
 
 
-async def _publish_telemetry(client: TelnetClient, latest: dict) -> None:
+async def _publish_telemetry(client: TelnetClient, source: MotionSource, latest: dict) -> None:
     while True:
         async with asyncio.timeout(ANSWER_TIMEOUT):
             telemetry = await client.read_telemetry()
@@ -90,7 +118,8 @@ async def _publish_telemetry(client: TelnetClient, latest: dict) -> None:
         latest.update(telemetry)
 
         if not repeated:
-            bus.publish('sim.telemetry', telemetry)
+            bus.publish('sim.telemetry', telemetry | {'direct-motion': source.direct})
+            source.add_telemetry(telemetry)
 
 
 def _drain(queue: asyncio.Queue) -> None:
@@ -98,10 +127,23 @@ def _drain(queue: asyncio.Queue) -> None:
         queue.get_nowait()
 
 
-async def run_sim(host: str = '127.0.0.1', port: int = 5901) -> None:
+async def run_sim(host: str = '127.0.0.1', port: int = 5901, motion_port: int = truth.PORT) -> None:
     """Links FlightGear to the bus, also when it starts later or restarts."""
-    commands = bus.subscribe('uav.cmd', maxsize=100)
+    controls = bus.subscribe('board.controls', maxsize=1)  # Only the latest ones count.
     requested = bus.subscribe('experiment.action', maxsize=100)
+    source = MotionSource()
+    listener = await truth.listen(source.add, motion_port)
+
+    try:
+        await _run_client(host, port, source, controls, requested)
+    finally:
+        if listener is not None:
+            listener.close()
+
+
+async def _run_client(
+    host: str, port: int, source: MotionSource, controls: asyncio.Queue, requested: asyncio.Queue
+) -> None:
     waiting = False
 
     while True:
@@ -114,16 +156,16 @@ async def run_sim(host: str = '127.0.0.1', port: int = 5901) -> None:
             logger.info('Connected to FlightGear on %s:%s', host, port)
             waiting = False
             # What happened without FlightGear must not reach it now.
-            _drain(commands)
+            _drain(controls)
             _drain(requested)
             latest = {}
             bus.publish('sim.connected', True)  # noqa: FBT003
 
             async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(_forward_uav_cmd(client, commands))
+                tasks.create_task(_forward_controls(client, controls))
                 tasks.create_task(_forward_actions(client, requested, latest))
                 tasks.create_task(_request_telemetry(client))
-                tasks.create_task(_publish_telemetry(client, latest))
+                tasks.create_task(_publish_telemetry(client, source, latest))
         except* OSError as e:  # TimeoutError is one too
             if not waiting:
                 logger.warning('No FlightGear on %s:%s, waiting for it: %s', host, port, e.exceptions[0])

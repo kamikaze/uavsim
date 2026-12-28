@@ -52,11 +52,11 @@ def attitude(display, app):
     t = app.telemetry
     display.text('ROLL:  ' + number(t.roll, '{:.1f}'), 0, 0, WHITE)
     display.text('PITCH: ' + number(t.pitch, '{:.1f}'), 0, 8, WHITE)
-    display.text('YAW:   ' + number(t.yaw, '{:.1f}'), 0, 16, WHITE)
+    display.text('YAW:   ' + number(t.heading, '{:.1f}'), 0, 16, WHITE)
 
 
 def compass(display, app):
-    north = app.north
+    north = app.sensors.magnetic
     display.text('N: ' + number(north, '{:.1f}'), 0, 0, WHITE)
 
     if north is not None:
@@ -74,7 +74,7 @@ def draw(display, app):
     # Status, the same on every screen
     if not app.link_ok:
         display.fill_rect(192, 0, 64, 9, WHITE)
-        display.text('NO DATA', 196, 1, 0)
+        display.text('NO GPS', 200, 1, 0)
     else:
         status = 'LOW SPD' if app.energy.low_speed else 'MANUAL' if app.pilot.phase == OFF else app.pilot.phase
         display.text(status, 196, 1, WHITE)

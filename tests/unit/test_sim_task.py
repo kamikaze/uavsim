@@ -1,9 +1,11 @@
 import asyncio
+import socket
 
 import pytest
 
 from uavsim import sim_task
 from uavsim.bus import TopicBus
+from uavsim.wire import Controls
 
 from .fake_flightgear import FakeFlightGear
 
@@ -33,7 +35,7 @@ async def test_reads_telemetry_twenty_times_per_second(bus):
     del flightgear.values['/engines/engine[1]/running']
     await flightgear.start()
     telemetry = bus.subscribe('sim.telemetry')
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     await asyncio.sleep(1)
 
     assert 15 <= telemetry.qsize() <= 21
@@ -49,20 +51,20 @@ async def test_reconnects_when_flightgear_restarts_and_drops_old_commands(bus):
     flightgear = FakeFlightGear()
     await flightgear.start()
     connected = bus.subscribe('sim.connected')
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     assert await asyncio.wait_for(connected.get(), 2) is True
 
     await flightgear.stop()
     assert await asyncio.wait_for(connected.get(), 2) is False
-    bus.publish('uav.cmd', '3,0.7')
+    bus.publish('board.controls', Controls(0, 0.7, 0.7, 0.7, 0.7, None, None, None))
     await flightgear.start()
     while not await asyncio.wait_for(connected.get(), 2):
         pass
 
-    bus.publish('uav.cmd', '3,0.1')
-    await wait_until(lambda: flightgear.sets)
+    bus.publish('board.controls', Controls(0, 0.1, 0.1, 0.1, 0.1, None, None, None))
+    await wait_until(lambda: len(flightgear.sets) == 5)
     assert flightgear.connections == 2
-    assert flightgear.sets == [('/controls/flight/aileron', '0.1')]
+    assert {value for _, value in flightgear.sets} == {'0.1'}
     await stop(task)
     await flightgear.stop()
 
@@ -73,7 +75,7 @@ async def test_reconnects_when_flightgear_stops_answering(bus, monkeypatch):
     flightgear = FakeFlightGear()
     flightgear.frozen = True
     await flightgear.start()
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     await wait_until(lambda: flightgear.connections >= 2)
 
     assert not task.done()
@@ -82,21 +84,20 @@ async def test_reconnects_when_flightgear_stops_answering(bus, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bad_commands_and_actions_do_not_stop_the_link(bus):
+async def test_bad_actions_do_not_stop_the_link(bus):
     flightgear = FakeFlightGear()
     del flightgear.values['/engines/engine[1]/running']
     await flightgear.start()
     telemetry = bus.subscribe('sim.telemetry')
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     await asyncio.wait_for(telemetry.get(), 2)
 
-    bus.publish('uav.cmd', 'nonsense')
     for action in (
         {'action': 'altitude'},
         {'action': 'altitude', 'altitude_m': 'x'},
         {'action': 'engine', 'index': 1, 'running': True},  # The aircraft has one engine
         {'action': 'engine', 'index': 7, 'running': True},
-        {'action': 'gps', 'lost': True},  # Not for the simulator
+        {'action': 'sensor', 'name': 'gps', 'condition': 'silent'},  # Not for the simulator
         {'action': 'speed', 'speed_kt': 125},
     ):
         bus.publish('experiment.action', action)
@@ -113,10 +114,47 @@ async def test_paused_simulator_keeps_the_flight_data_coming(bus):
     flightgear.values['/sim/freeze/master'] = True
     await flightgear.start()
     telemetry = bus.subscribe('sim.telemetry')
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     await asyncio.sleep(0.5)
 
     assert telemetry.qsize() >= 6
+    await stop(task)
+    await flightgear.stop()
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.asyncio
+async def test_motion_comes_from_udp_and_otherwise_from_the_telemetry(bus, monkeypatch):
+    monkeypatch.setattr(sim_task, 'MOTION_TIMEOUT', 0.3)
+    flightgear = FakeFlightGear()
+    await flightgear.start()
+    motion = bus.subscribe('sim.motion')
+    port = free_port()
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=port))
+    found = await asyncio.wait_for(motion.get(), 2)
+    assert (found.latitude, found.altitude_m) == (56.9236, pytest.approx(0.3048))
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.sendto(b'nonsense\n', ('127.0.0.1', port))
+        for i in range(10):
+            s.sendto(f'{i}.5\t1.0\t-0.5\t-1000\t100\t50\t-3\t0.1\t0.2\t0.3\n'.encode(), ('127.0.0.1', port))
+            await asyncio.sleep(0.02)
+
+    received = [motion.get_nowait() for _ in range(motion.qsize())]
+    direct = [item for item in received if item.altitude_m == 1000]
+    assert len(direct) == 10
+    assert received[-9:] == direct[-9:]  # Nothing from the telemetry in between
+    first = direct[0]
+    assert (first.time, first.velocity, first.heading, first.pitch, first.roll) == (0.5, (100, 50, -3), 0.1, 0.2, 0.3)
+    assert (first.latitude, first.longitude) == (pytest.approx(57.29578), pytest.approx(-28.64789))
+
+    await asyncio.sleep(0.5)
+    assert not motion.empty()  # The telemetry takes over again.
     await stop(task)
     await flightgear.stop()
 
@@ -133,7 +171,7 @@ async def test_aircraft_waits_above_the_runway_for_the_scenery(bus, monkeypatch)
     }
     await flightgear.start()
     telemetry = bus.subscribe('sim.telemetry')
-    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port, motion_port=0))
     await asyncio.wait_for(telemetry.get(), 2)
     bus.publish(
         'experiment.action',

@@ -6,17 +6,20 @@ import re
 from pathlib import Path
 
 from uavsim.nmea import FEET_TO_METRES
+from uavsim.sensors import GPS, SILENT, WORKING
 
 logger = logging.getLogger(__name__)
 
 SUFFIX = '.json'
 
 
-def start_actions(telemetry: dict, parameters: dict, plan: dict, *, gps_lost: bool, delay: float) -> list[dict]:
-    """The actions that bring back the present situation. Raises KeyError when flight data is missing."""
+def start_actions(telemetry: dict, parameters: dict, plan: dict, faults: list[dict]) -> list[dict]:
+    """The actions that bring back the present situation. Raises KeyError when flight data is missing.
+
+    The faults are actions too, one for the condition of each sensor and so on.
+    """
     actions = [
-        {'action': 'gps', 'lost': gps_lost},
-        {'action': 'delay', 'seconds': delay},
+        *faults,
         {
             'action': 'wind',
             'from_deg': telemetry['wind-from-heading-deg'],
@@ -99,6 +102,16 @@ def save(directory: Path, name: str, steps: list[dict]) -> None:
     path.write_text(json.dumps({'steps': steps}, indent=2) + '\n', encoding='utf-8')
 
 
+def _updated(step: dict) -> dict:
+    """Scenarios from before the sensors were simulated know only a lost GPS."""
+    match step:
+        case {'action': 'gps', 'lost': lost}:
+            condition = SILENT if lost else WORKING
+            return {'at': step['at'], 'action': 'sensor', 'name': GPS, 'condition': condition}
+
+    return step
+
+
 def load(directory: Path, name: str) -> list[dict]:
     """Raises OSError or ValueError when there is no usable scenario with this name."""
     steps = json.loads(_path(directory, name).read_text(encoding='utf-8')).get('steps', [])
@@ -107,7 +120,7 @@ def load(directory: Path, name: str) -> list[dict]:
         msg = f'Damaged scenario: {name}'
         raise ValueError(msg)
 
-    return steps
+    return [_updated(step) for step in steps]
 
 
 def names(directory: Path) -> list[str]:
