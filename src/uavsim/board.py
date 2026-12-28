@@ -4,9 +4,12 @@ import math
 from dataclasses import dataclass
 
 from uavsim.nmea import add_checksum, split_sentence
+from uavsim.sensors import NAMES
 
 MAX_WAYPOINTS = 50
 METRES_PER_DEGREE = 111195
+# Of the lines and messages between the app and the board. Both have to be the same.
+VERSION = 1
 
 # Which runway of the flight plan a sentence is about
 DEPARTURE = 'D'
@@ -89,11 +92,45 @@ class Message:
     text: str
 
 
-Report = BoardState | Parameter | RoutePoint | PlannedRunway | Message
+@dataclass(frozen=True)
+class Version:
+    number: int
+    simulated: tuple[str, ...]  # The sensors that the app has to simulate, by the names in sensors.NAMES
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """What the board has worked out from its sensors. None means unknown."""
+
+    roll_deg: float | None
+    pitch_deg: float | None
+    heading_deg: float | None
+    altitude_m: float | None
+    speed_kt: float | None
+    airspeed_kt: float | None
+    height_m: float | None
+    latitude: float | None
+    longitude: float | None
+    faults: tuple[str, ...]  # The sensors that send nothing useful
+    lost: int  # Messages from the app that did not arrive
+
+
+Report = BoardState | Parameter | RoutePoint | PlannedRunway | Message | Version | Estimate
 
 
 def _optional(text: str) -> float | None:
     return float(text) if text else None
+
+
+def _angle(text: str) -> float | None:
+    """Converts degrees and minutes such as 5654.12345N."""
+    if not text:
+        return None
+
+    point = text.index('.')
+    angle = int(text[: point - 2]) + float(text[point - 2 : -1]) / 60
+
+    return -angle if text[-1] in 'SW' else angle
 
 
 def parse_report(line: str) -> Report | None:
@@ -131,6 +168,12 @@ def parse_report(line: str) -> Report | None:
             case ['EXRWY', ('D' | 'A') as kind, name, lat, lon, elevation, end_lat, end_lon, end_elevation]:
                 values = (float(value) for value in (lat, lon, elevation, end_lat, end_lon, end_elevation))
                 return PlannedRunway(kind, Runway(name, *values))
+            case ['EXVER', number, *simulated]:
+                return Version(int(number), tuple(simulated))
+            case ['EXEST', roll, pitch, heading, altitude, speed, airspeed, height, lat, lon, faults, lost]:
+                values = (_optional(value) for value in (roll, pitch, heading, altitude, speed, airspeed, height))
+                silent = tuple(name for name, digit in zip(NAMES, faults, strict=True) if digit == '1')
+                return Estimate(*values, _angle(lat), _angle(lon), silent, int(lost))
             case ['EXMSG', text]:
                 return Message(text)
     except ValueError:

@@ -1,17 +1,24 @@
-"""The text protocol between the app and the board. Every sentence that starts with $ has an NMEA checksum."""
+"""The lines between the app and the board.
 
+- Fast data starts with #: sensors to the board, controls to the app. It is binary, written as base64, so that a line
+  end stays a line end and Ctrl-C on the port still stops the program. See pack().
+- Everything else is text that starts with $, with an NMEA checksum: the simulated GPS receiver, settings and reports.
+"""
+
+import struct
+from binascii import a2b_base64, b2a_base64, crc32
+
+from gps import checksum, checksum_ok, finite
 from parameters import OPTIONAL, limits
+
+# The app shows a warning when it was made for another version. Raise it with every change of a line.
+VERSION = 1
 
 MAX_LINE = 200
 
-# Command ids understood by uavsim.flightgear.client
-CMD_THROTTLE = (1, 2)
-CMD_AILERON = 3
-CMD_ELEVATOR = 4
-CMD_RUDDER = 5
-CMD_GEAR = 6
-CMD_FLAPS = 7
-CMD_BRAKES = 8
+# Kinds of fast messages. The sensors are in the order of sensors.NAMES.
+CONTROLS = 16
+PAUSED = 32
 
 # In $EXRWY
 DEPARTURE = 'D'
@@ -25,127 +32,62 @@ class LineReader:
     """Collects incoming bytes into complete lines."""
 
     def __init__(self):
-        self._buf = bytearray()
+        self._rest = b''
         self._skipping = False
 
     def feed(self, data):
-        lines = []
+        *lines, rest = (self._rest + data).split(b'\n')
 
-        for byte in data:
-            if byte in (10, 13):
-                if self._buf and not self._skipping:
-                    lines.append(bytes(self._buf))
-                self._buf = bytearray()
-                self._skipping = False
-            elif len(self._buf) >= MAX_LINE:
-                self._skipping = True
-            elif not self._skipping:
-                self._buf.append(byte)
+        if self._skipping and lines:
+            lines.pop(0)  # The end of a line that was too long
+            self._skipping = False
 
-        return lines
+        if len(rest) > MAX_LINE:
+            rest, self._skipping = b'', True
+
+        self._rest = b'' if self._skipping else rest
+        return [line for line in [line.strip() for line in lines] if 0 < len(line) <= MAX_LINE]
 
 
-class Telemetry:
-    """The latest values received from the app."""
-
-    def __init__(self):
-        self.lat = None  # (degrees, minutes, 'N' or 'S')
-        self.lon = None  # (degrees, minutes, 'E' or 'W')
-        self.altitude_m = None
-        self.speed_kt = None  # Over the ground
-        self.course = None  # Direction of movement. It differs from the heading in a crosswind.
-        self.airspeed_kt = None
-        self.height_m = None  # Above the ground, not above sea level
-        self.heading = None
-        self.roll = None
-        self.pitch = None
-        self.yaw = None
-        self.time = None  # UTC, as 'hh:mm:ss'
+def pack(kind, number, data=b''):
+    """Kind, number of the message from 0 to 255, data, and the low half of its CRC-32, as base64 after a #."""
+    body = bytes((kind, number & 255)) + data
+    return b'#' + b2a_base64(body + struct.pack('<H', crc32(body) & 0xFFFF))
 
 
-def checksum_ok(line):
-    """True when an NMEA line ends in the right checksum."""
-    body, star, given = line[1:].partition(b'*')
-
-    if not star:
-        return False
-
-    actual = 0
-    for byte in body:
-        actual ^= byte
-
+def unpack(line):
+    """Returns (kind, number, data), or None for a damaged line."""
     try:
-        return int(given, 16) == actual
+        body = a2b_base64(line[1:])
     except ValueError:
-        return False
+        return None
 
+    if len(body) < 4 or struct.unpack('<H', body[-2:])[0] != crc32(body[:-2]) & 0xFFFF:
+        return None
 
-def finite(text):
-    value = float(text)
-
-    if value != value or value in (float('inf'), float('-inf')):
-        raise ValueError(text)
-
-    return value
+    return body[0], body[1], body[2:-2]
 
 
 def optional(text):
     return None if text == '' else finite(text)
 
 
-def parse_angle(text, half, limit):
-    """Splits NMEA (d)ddmm.mmmm. Kept in two parts because board floats are 32-bit."""
-    point = text.index('.')
-    degrees = int(text[:point - 2])
-    minutes = finite(text[point - 2:])
-
-    if not 0 <= degrees <= limit:
-        raise ValueError(text)
-
-    return degrees, minutes, half
-
-
-def parse(line, telemetry, verify_checksum=False):
-    """Applies one line to telemetry.
-
-    Returns the sentence name for flight data. Returns a tuple for a request from the app: ('get',),
-    ('set', name, value), ('runway', kind, runway or None) or ('waypoint', number, count, (lat, lon, height)).
-    Returns None for a line that is unknown or damaged, and then leaves telemetry unchanged.
+def parse_request(line):
+    """Returns what the app asks for: ('get',), ('set', name, value), ('runway', kind, runway or None) or
+    ('waypoint', number, count, (lat, lon, height)). Returns None for a line that is unknown or damaged.
     """
-    if not line.startswith(b'$'):
-        return None
-
-    if verify_checksum and not checksum_ok(line):
+    if not checksum_ok(line):
         return None
 
     try:
         fields = line.decode().split('*')[0].split(',')
         name = fields[0]
 
-        if name == '$GPGGA':
-            lat = parse_angle(fields[2], fields[3], 90)
-            lon = parse_angle(fields[4], fields[5], 180)
-            altitude = finite(fields[9])
-            telemetry.lat, telemetry.lon, telemetry.altitude_m = lat, lon, altitude
-        elif name == '$GPRMC':
-            if fields[2] != 'A':
-                return None
-            t = '{:02d}:{:02d}:{:02d}'.format(int(fields[1][:2]), int(fields[1][2:4]), int(fields[1][4:6]))
-            speed = finite(fields[7])
-            course = finite(fields[8]) if fields[8] else None  # A receiver leaves it out when it stands still.
-            telemetry.speed_kt, telemetry.course, telemetry.time = speed, course, t
-        elif name == '$EXAIR':
-            airspeed, height = finite(fields[1]), optional(fields[2])
-            telemetry.airspeed_kt, telemetry.height_m = airspeed, height
-        elif name == '$EXINJ':
-            heading, roll, pitch, yaw = [finite(f) for f in fields[1:5]]
-            telemetry.heading, telemetry.roll = heading, roll
-            telemetry.pitch, telemetry.yaw = pitch, yaw
-        elif name == '$EXGET':
+        if name == '$EXGET':
             return ('get',)
-        elif name == '$EXSET':
+        if name == '$EXSET':
             return 'set', fields[1], optional(fields[2])
-        elif name == '$EXWPT':
+        if name == '$EXWPT':
             number, count = int(fields[1]), int(fields[2])
             if number == count == 0:
                 return 'waypoint', 0, 0, None
@@ -153,7 +95,7 @@ def parse(line, telemetry, verify_checksum=False):
             if not 1 <= number <= count <= MAX_WAYPOINTS or abs(lat) > 90 or abs(lon) > 180:
                 return None
             return 'waypoint', number, count, (lat, lon, height)
-        elif name == '$EXRWY':
+        if name == '$EXRWY':
             kind = fields[1]
             if kind not in (DEPARTURE, ARRIVAL):
                 return None
@@ -165,32 +107,29 @@ def parse(line, telemetry, verify_checksum=False):
             if max(abs(lat), abs(end_lat)) > 89 or max(abs(lon), abs(end_lon)) > 180 or same:
                 return None
             return 'runway', kind, (fields[2],) + tuple(values)
-        else:
-            return None
     except (ValueError, IndexError):  # UnicodeError is a ValueError
-        return None
+        pass
 
-    return name
+    return None
 
 
-def command(number, value):
-    return '{},{:.3f}\n'.format(number, value).encode()
+def controls_message(number, seen, controls):
+    """All controls at once. The app gets back the number of the last motion message, which shows the delay."""
+    c = controls
+    gear, flaps, brakes = [255 if value is None else round(200 * value) for value in (c.gear, c.flaps, c.brakes)]
+    surfaces = [round(10000 * value) for value in (c.throttle, c.aileron, c.elevator, c.rudder)]
+    return pack(CONTROLS, number, struct.pack('<BhhhhBBB', seen or 0, *(surfaces + [gear, flaps, brakes])))
 
 
 def sentence(*fields):
     """A line with a checksum. None becomes an empty field."""
     body = ','.join(['' if field is None else str(field) for field in fields]).encode()
-    checksum = 0
-
-    for byte in body:
-        checksum ^= byte
-
-    return b'$' + body + '*{:02X}\n'.format(checksum).encode()
+    return b'$' + body + f'*{checksum(body):02X}\n'.encode()
 
 
 def decimal(value):
     """Enough digits for a setting, without a trailing row of zeros."""
-    return None if value is None else '{:.6g}'.format(value)
+    return None if value is None else f'{value:.6g}'
 
 
 def parameter_line(name, value, default):
@@ -202,7 +141,7 @@ def parameter_line(name, value, default):
 
 def waypoint_line(number, count, waypoint):
     lat, lon, height = waypoint
-    return sentence('EXWPT', number, count, '{:.5f}'.format(lat), '{:.5f}'.format(lon), decimal(height))
+    return sentence('EXWPT', number, count, f'{lat:.5f}', f'{lon:.5f}', decimal(height))
 
 
 NO_WAYPOINTS = sentence('EXWPT', 0, 0, None, None, None)
@@ -213,8 +152,8 @@ def runway_line(kind, runway):
         return sentence('EXRWY', kind, None, None, None, None, None, None, None)
 
     name, lat, lon, elevation, end_lat, end_lon, end_elevation = runway
-    ends = ('{:.6f}'.format(lat), '{:.6f}'.format(lon), decimal(elevation))
-    ends += ('{:.6f}'.format(end_lat), '{:.6f}'.format(end_lon), decimal(end_elevation))
+    ends = (f'{lat:.6f}', f'{lon:.6f}', decimal(elevation))
+    ends += (f'{end_lat:.6f}', f'{end_lon:.6f}', decimal(end_elevation))
     return sentence('EXRWY', kind, name, *ends)
 
 
@@ -232,10 +171,29 @@ def state_line(app):
         int(energy.low_speed),
         decimal(energy.target_kt) if holding else None,
         decimal(energy.target_m) if holding else None,
-        '{:.1f}'.format(pilot.bank) if on else None,
+        f'{pilot.bank:.1f}' if on else None,
         pilot.waypoint_number(),
         len(pilot.waypoints),
-        '{:.3f}'.format(energy.throttle),
-        '{:.3f}'.format(energy.elevator),
+        f'{energy.throttle:.3f}',
+        f'{energy.elevator:.3f}',
         pilot.phase,
+    )
+
+
+def version_line(simulated):
+    """The version, and the sensors that the app has to simulate."""
+    return sentence('EXVER', VERSION, *simulated)
+
+
+def estimate_line(sensors, now):
+    """What the board has worked out from the sensors, so that the app can compare it with the truth."""
+    s = sensors.state
+    known = s.lat is not None
+    return sentence(
+        'EXEST',
+        *['' if value is None else f'{value:.2f}' for value in (s.roll, s.pitch, s.heading, s.altitude_m)],
+        *['' if value is None else f'{value:.1f}' for value in (s.speed_kt, s.airspeed_kt, s.height_m)],
+        *(['{}{:08.5f}'.format(*angle[:2]) + angle[2] for angle in (s.lat, s.lon)] if known else ['', '']),
+        sensors.faults(now),
+        sensors.lost(),
     )

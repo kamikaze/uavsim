@@ -3,11 +3,15 @@ import logging
 import sqlite3
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from uavsim.board import BoardState
+from uavsim.board import BoardState, Estimate
 from uavsim.bus import bus
 from uavsim.recording import Recorder, new_recording_path
 from uavsim.storage import flights_dir
+
+if TYPE_CHECKING:
+    from uavsim.uav_task import Check
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +23,8 @@ class FlightRecorder:
         self._directory = directory
         self._recorder: Recorder | None = None
         self._board = {}
+        self._estimate = {}
+        self._check = {}
 
     def set_board_state(self, state: BoardState) -> None:
         self._board = {
@@ -31,6 +37,25 @@ class FlightRecorder:
             'phase': state.phase,
         }
 
+    def set_estimate(self, estimate: Estimate) -> None:
+        """What the board has worked out, next to the true values under almost the same names."""
+        self._estimate = {
+            'estimate-roll-deg': estimate.roll_deg,
+            'estimate-pitch-deg': estimate.pitch_deg,
+            'estimate-heading-deg': estimate.heading_deg,
+            'estimate-altitude-ft': None if estimate.altitude_m is None else estimate.altitude_m / 0.3048,
+            'estimate-groundspeed-kt': estimate.speed_kt,
+            'estimate-airspeed-kt': estimate.airspeed_kt,
+            'sensor-faults': ' '.join(estimate.faults),
+        }
+
+    def set_check(self, check: Check) -> None:
+        self._check = {
+            'position-error-m': check.position_error_m,
+            'link-delay-ms': check.delay_ms,
+            'link-lost': check.lost,
+        }
+
     def add(self, telemetry: dict) -> None:
         # The file is created with the first sample, so that a start without FlightGear leaves none.
         if self._recorder is None:
@@ -38,7 +63,7 @@ class FlightRecorder:
             self._recorder = Recorder(path)
             logger.info('Recording the flight to %s', path)
 
-        self._recorder.add(telemetry['dt'], telemetry | self._board)
+        self._recorder.add(telemetry['dt'], telemetry | self._board | self._estimate | self._check)
 
     def add_event(self, action: dict) -> None:
         if self._recorder is not None:
@@ -64,15 +89,20 @@ async def run_stats(output_dir: Path | None = None):
     telemetry = bus.subscribe('sim.telemetry')
     actions = bus.subscribe('experiment.action')
     reports = bus.subscribe('board.report')
+    checks = bus.subscribe('board.check')
 
     def handle_report(report) -> None:
-        if isinstance(report, BoardState):
-            recorder.set_board_state(report)
+        match report:
+            case BoardState():
+                recorder.set_board_state(report)
+            case Estimate():
+                recorder.set_estimate(report)
 
     try:
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(_record(telemetry, recorder.add))
             tasks.create_task(_record(actions, recorder.add_event))
             tasks.create_task(_record(reports, handle_report))
+            tasks.create_task(_record(checks, recorder.set_check))
     finally:
         recorder.close()

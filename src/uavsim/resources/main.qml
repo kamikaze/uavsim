@@ -46,9 +46,25 @@ ApplicationWindow {
         return number === undefined ? "–" : (number * factor).toFixed(decimals)
     }
 
+    // How far a value that the board has worked out is from the true one
+    function error(name, decimals, unit) {
+        const number = backend.check[name]
+        return number === undefined || number === null ? "–" : (number > 0 ? "+" : "") + number.toFixed(decimals) + unit
+    }
+
     function parse(text) {
         return parseFloat(text.replace(",", "."))
     }
+
+    readonly property var sensorNames: ({
+        "imu": "Gyroscope, accelerometer",
+        "compass": "Compass",
+        "baro": "Barometer",
+        "airspeed": "Airspeed",
+        "height": "Height above ground",
+        "gps": "GPS"
+    })
+    readonly property var failedSensors: backend.sensors.filter(sensor => sensor.fault).map(sensor => sensorNames[sensor.name])
 
     function showMessage(text) {
         messageText.text = text
@@ -586,6 +602,43 @@ ApplicationWindow {
                         Value { text: appWin.value("elevator", 2) }
                     }
 
+                    GroupBox {
+                        title: "How far the board's own values are off"
+                        Layout.fillWidth: true
+
+                        GridLayout {
+                            anchors.fill: parent
+                            columns: 4
+                            columnSpacing: 10
+
+                            Name { text: "Roll" }
+                            Value { objectName: "rollError"; text: appWin.error("roll_error_deg", 1, "°") }
+                            Name { text: "Pitch" }
+                            Value { text: appWin.error("pitch_error_deg", 1, "°") }
+                            Name { text: "Heading" }
+                            Value { text: appWin.error("heading_error_deg", 1, "°") }
+                            Name { text: "Position" }
+                            Value { text: appWin.error("position_error_m", 0, " m").replace("+", "") }
+                            Name { text: "Height" }
+                            Value { text: appWin.error("height_error_m", 1, " m") }
+                            Name { text: "Speed" }
+                            Value { text: appWin.error("speed_error_kt", 1, " kt") }
+                            Name { text: "Link delay" }
+                            Value { text: appWin.error("delay_ms", 0, " ms").replace("+", "") }
+                            Name { text: "Lost data" }
+                            Value { text: backend.check["lost"] ?? "–" }
+                            Label {
+                                Layout.columnSpan: 4
+                                Layout.fillWidth: true
+                                visible: appWin.failedSensors.length > 0
+                                wrapMode: Text.Wrap
+                                font.bold: true
+                                color: "#c02020"
+                                text: "No usable data: " + appWin.failedSensors.join(", ")
+                            }
+                        }
+                    }
+
                     StripChart {
                         id: speedChart
                         Layout.fillWidth: true
@@ -707,13 +760,48 @@ ApplicationWindow {
                             GridLayout {
                                 columns: 3
 
-                                CheckBox {
-                                    Layout.columnSpan: 3
-                                    text: "GPS lost"
-                                    checked: backend.gps_lost
-                                    onToggled: backend.act({action: "gps", lost: checked})
+                                Repeater {
+                                    model: backend.sensors
+
+                                    RowLayout {
+                                        id: sensorRow
+
+                                        required property var modelData
+
+                                        Layout.columnSpan: 3
+
+                                        Label {
+                                            Layout.preferredWidth: 170
+                                            color: sensorRow.modelData.fault ? "#c02020" : palette.windowText
+                                            text: appWin.sensorNames[sensorRow.modelData.name]
+                                        }
+                                        ComboBox {
+                                            objectName: "sensor-" + sensorRow.modelData.name
+                                            Layout.preferredWidth: 110
+                                            enabled: sensorRow.modelData.simulated
+                                            model: sensorRow.modelData.simulated ? ["Working", "Silent", "Frozen"] : ["Real"]
+                                            currentIndex: sensorRow.modelData.simulated ? sensorRow.modelData.condition : 0
+                                            onActivated: backend.set_sensor(sensorRow.modelData.name, currentIndex)
+                                        }
+                                    }
                                 }
-                                Label { text: "Delay flight data by" }
+                                Label { text: "Sensor errors, times" }
+                                NumberField {
+                                    id: errorsField
+                                    highest: 100
+                                    text: backend.sensor_errors
+                                    onAccepted: backend.act({action: "sensor_errors", scale: number})
+
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 500
+                                    ToolTip.text: "1 is typical, 0 is almost perfect"
+                                }
+                                Button {
+                                    text: "Set"
+                                    enabled: errorsField.acceptableInput
+                                    onClicked: backend.act({action: "sensor_errors", scale: errorsField.number})
+                                }
+                                Label { text: "Sensor delay" }
                                 NumberField {
                                     id: delayField
                                     highest: 10

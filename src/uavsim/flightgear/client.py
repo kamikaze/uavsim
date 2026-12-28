@@ -6,34 +6,15 @@ frames when it is asked for at once, but dozens of frames when it is asked for o
 
 import asyncio
 import logging
-import math
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from uavsim import wire
 
 logger = logging.getLogger(__name__)
-
-
-AP_CMD_ENGINE0_THROTTLE = 1
-AP_CMD_ENGINE1_THROTTLE = 2
-AP_CMD_AILERON = 3
-AP_CMD_ELEVATOR = 4
-AP_CMD_RUDDER = 5
-AP_CMD_GEAR = 6
-AP_CMD_FLAPS = 7
-AP_CMD_BRAKES = 8
-
-# Command id: (FlightGear properties, lowest value, highest value). See docs/board-commands.md.
-FG_COMMANDS = {
-    AP_CMD_ENGINE0_THROTTLE: (('/controls/engines/engine[0]/throttle',), 0.0, 1.0),
-    AP_CMD_ENGINE1_THROTTLE: (('/controls/engines/engine[1]/throttle',), 0.0, 1.0),
-    AP_CMD_AILERON: (('/controls/flight/aileron',), -1.0, 1.0),
-    AP_CMD_ELEVATOR: (('/controls/flight/elevator',), -1.0, 1.0),
-    AP_CMD_RUDDER: (('/controls/flight/rudder',), -1.0, 1.0),
-    AP_CMD_GEAR: (('/controls/gear/gear-down',), 0.0, 1.0),
-    AP_CMD_FLAPS: (('/controls/flight/flaps',), 0.0, 1.0),
-    AP_CMD_BRAKES: (('/controls/gear/brake-left', '/controls/gear/brake-right'), 0.0, 1.0),
-}
 
 CLOCK = '/sim/time/elapsed-sec'
 # On as long as the brakes are fully on, and off otherwise, or the aircraft could not take off.
@@ -52,6 +33,9 @@ SIGNALS = {
     '/velocities/airspeed-kt': 'airspeed-kt',
     '/velocities/groundspeed-kt': 'groundspeed-kt',
     '/velocities/vertical-speed-fps': 'vertical-speed-fps',
+    '/velocities/speed-north-fps': 'speed-north-fps',
+    '/velocities/speed-east-fps': 'speed-east-fps',
+    '/velocities/speed-down-fps': 'speed-down-fps',
     '/velocities/mach': 'mach',
     '/velocities/uBody-fps': 'uBody-fps',
     '/controls/engines/engine[0]/throttle': 'throttle',
@@ -67,6 +51,10 @@ SIGNALS = {
     '/environment/wind-from-heading-deg': 'wind-from-heading-deg',
     '/environment/wind-speed-kt': 'wind-speed-kt',
     '/environment/turbulence/magnitude-norm': 'turbulence-norm',
+    '/environment/pressure-inhg': 'pressure-inhg',
+    '/environment/temperature-degc': 'temperature-degc',
+    '/environment/magnetic-variation-deg': 'magnetic-variation-deg',
+    '/environment/magnetic-dip-deg': 'magnetic-dip-deg',
     '/sim/frame-rate': 'frame-rate',
     '/sim/freeze/master': 'paused',
     '/sim/sceneryloaded': 'scenery-loaded',
@@ -78,31 +66,6 @@ FG_PROP_REGEXP = re.compile(r'(/[^=>]*?)\s+=\s*\'([^\']*)\'\s*\(([^)]*)\)')
 
 # More requests than this under way would only make the answers older.
 MAX_PENDING = 2
-
-
-def parse_command(line):
-    """Splits a board command such as '3,0.250' into its id, FlightGear properties and value.
-
-    A value outside the control's range is limited to it. Raises ValueError for a damaged or unknown command.
-    """
-    try:
-        cmd_id, data = line.split(',')
-        cmd_id = int(cmd_id)
-        names, lowest, highest = FG_COMMANDS[cmd_id]
-        data = data.strip()
-        value = float(data)
-    except (KeyError, ValueError) as e:
-        msg = f'Bad command: {line!r}'
-        raise ValueError(msg) from e
-
-    if not math.isfinite(value):
-        msg = f'Bad command: {line!r}'
-        raise ValueError(msg)
-
-    if not lowest <= value <= highest:
-        data = str(min(highest, max(lowest, value)))
-
-    return cmd_id, names, data
 
 
 def parse_property(line: str) -> tuple[str, float | bool | str] | None:
@@ -126,11 +89,33 @@ def parse_property(line: str) -> tuple[str, float | bool | str] | None:
     return name, value
 
 
+def control_properties(controls: wire.Controls) -> dict[str, float | bool]:
+    """The FlightGear properties for the controls. It leaves out what the board has not touched."""
+    c = controls
+    properties = {
+        '/controls/engines/engine[0]/throttle': c.throttle,
+        '/controls/engines/engine[1]/throttle': c.throttle,
+        '/controls/flight/aileron': c.aileron,
+        '/controls/flight/elevator': c.elevator,
+        '/controls/flight/rudder': c.rudder,
+    }
+
+    if c.gear is not None:
+        properties['/controls/gear/gear-down'] = c.gear > 0
+    if c.flaps is not None:
+        properties['/controls/flight/flaps'] = c.flaps
+    if c.brakes is not None:
+        properties |= {'/controls/gear/brake-left': c.brakes, '/controls/gear/brake-right': c.brakes}
+        properties[PARKING_BRAKE] = c.brakes == 1
+
+    return properties
+
+
 class TelnetClient:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader = reader
         self._writer = writer
-        self._last_commands = {}
+        self._last_controls = {}
         self._pending = 0
 
     @classmethod
@@ -145,19 +130,16 @@ class TelnetClient:
             text = str(value).lower() if isinstance(value, bool) else value
             self._writer.write(f'set {name} {text}\r\n'.encode('ascii'))
 
-    def send_command(self, line: str) -> None:
-        cmd_id, names, data = parse_command(line)
+    def send_controls(self, controls: wire.Controls) -> None:
+        """Sends only what has changed."""
+        properties = control_properties(controls)
+        changed = [(name, value) for name, value in properties.items() if self._last_controls.get(name) != value]
+        self._last_controls |= properties
+        self.set_properties(changed)
 
-        if self._last_commands.get(cmd_id) != data:
-            self._last_commands[cmd_id] = data
-            self.set_properties((name, data) for name in names)
-
-            if cmd_id == AP_CMD_BRAKES:
-                self.set_properties([(PARKING_BRAKE, float(data) == 1)])
-
-    def forget_commands(self) -> None:
-        """Sends the next commands even if they repeat the last ones. Call it when something else moved the controls."""
-        self._last_commands.clear()
+    def forget_controls(self) -> None:
+        """Sends the next controls even if they repeat the last ones. Call it when something else moved the controls."""
+        self._last_controls.clear()
 
     def request_telemetry(self) -> None:
         """Asks for a set of values, unless FlightGear is still busy with earlier requests."""

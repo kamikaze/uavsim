@@ -8,6 +8,7 @@ VALUES = dict.fromkeys(SIGNALS, 1.0) | {
     '/velocities/airspeed-kt': 250.0,
     '/velocities/uBody-fps': 500.0,
     '/sim/freeze/master': False,
+    '/environment/pressure-inhg': 29.92,
 }
 
 

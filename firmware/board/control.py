@@ -8,7 +8,7 @@ MAX_REACH = 3
 
 
 def decimal_degrees(angle):
-    """Turns (degrees, minutes, half) from link.parse_angle into signed degrees."""
+    """Turns (degrees, minutes, half) from the flight state into signed degrees."""
     value = angle[0] + angle[1] / 60
     return -value if angle[2] in 'SW' else value
 

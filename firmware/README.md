@@ -4,7 +4,8 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 [pyboard-examples](https://github.com/kamikaze/pyboard-examples) and need only the official
 MicroPython release. They were tested against v1.29.0.
 
-The board reads flight data from the simulator over USB and shows it on the OLED. It can also
+The board reads its sensors, works out the attitude and position of the aircraft, and shows them on the OLED. The desktop app
+can simulate any of the sensors. The board can also
 fly the aircraft from runway to runway: take off, follow a route of waypoints, and land.
 
 ## Wiring
@@ -12,9 +13,44 @@ fly the aircraft from runway to runway: take off, follow a route of waypoints, a
 | Part | Connection |
 | --- | --- |
 | SSD1322 OLED, 256x64, 4-wire SPI | SCK Y6, MOSI Y8, DC Y2, RES Y1, CS Y5 |
-| LSM303 compass, I2C (optional) | SCL Y9, SDA Y10 |
+| ICM-42688-P gyroscope and accelerometer, SPI | SCK X6, MISO X7, MOSI X8, CS X5 |
+| LSM303DLHC compass, LPS22HB barometer, MS4525DO pitot sensor, LightWare SF11/C laser, I2C | SCL Y9, SDA Y10 |
+| GPS receiver, serial port | TX of the board X1, RX X2 |
+| Servos: throttle, aileron, elevator, rudder | X3, X4, X9, X10 |
 
-The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
+Only the OLED is needed while the app simulates the sensors. Change the pins in `board/config.py`.
+
+## Sensors
+
+`SENSORS` in `board/config.py` says for each sensor whether the app simulates it (`'app'`) or whether it is wired to the board
+(`'board'`). They can be mixed: for example a real compass with everything else simulated. Nothing else changes, because the app
+sends the same bytes as the chip. `CONTROLS` does the same for the simulator and real servos.
+
+| Sensor | Chip | Used for |
+| --- | --- | --- |
+| `imu` | ICM-42688-P | Attitude, and the motion between two GPS positions. The autopilot needs it |
+| `compass` | LSM303DLHC | Heading |
+| `baro` | LPS22HB | Height, which GPS measures less steadily |
+| `airspeed` | MS4525DO, 5 psi | Speed through the air. When it fails, the speed over the ground replaces it |
+| `height` | LightWare SF11/C | Height above the ground, below 100 m, for the flare |
+| `gps` | Any receiver with NMEA sentences, 10 per second | Position and speed. The autopilot needs it |
+
+**Only the compass is a decision, the other chips are proposals.** For another chip, change its class in `board/drivers.py`, its
+function in `board/sensors.py`, and the simulated one in `src/uavsim/sensors.py`.
+
+Going from simulated to real:
+
+1. Wire one sensor and set it to `'board'`. The app stops simulating it and says so.
+2. Set its values in `config.py`: how the chip is mounted (`IMU_AXES`, `COMPASS_AXES`), and `COMPASS_OFFSET`. To find the offset,
+   turn the aircraft in all directions and take the middle between the largest and the smallest value of each axis.
+3. Compare. Let the aircraft in the simulator stand still, and look at "How far the board's own values are off" in the app.
+
+`board/drivers.py` has the code that talks to the real chips. **It has been tested only against imitations of them, not with real
+ones.** Do not connect servos to a real aircraft before you have tried every sensor on the ground.
+
+The code that turns sensor data into attitude and position is in `board/estimator.py`. The gyroscope is followed 50 times per second.
+GPS, compass and barometer slowly correct it. The aircraft should stand still, or fly straight, for the first seconds. If it does
+not, the values take about half a minute to get right.
 
 ## Controls
 
@@ -30,7 +66,8 @@ On the first screen, the number in brackets after the heading is the direction t
 after the altitude is the height being held. The line with the time also shows the waypoint and the distance
 to it, for example `WP 2/3 45 KM`.
 
-- The autopilot needs position, speed and attitude. It switches off when any of these stops for two seconds. On the ground it
+- The autopilot needs position, speed and attitude. It switches off when the motion sensor or the GPS receiver stops for two seconds,
+  and goes on without any of the other sensors. On the ground it
   then cuts the throttle and brakes.
 - On release the ailerons go to the centre and the throttle stays where it was. The elevator stays where
   it kept the aircraft level, so take over the height yourself.
@@ -116,29 +153,33 @@ The values in `config.py` fit the T-38, the jet used for testing. **For another 
 `APPROACH_SPEED_KT`, `GEAR_SPEED_KT`, `LIFT_OFF_M` and `MIN_AIRSPEED_KT`.** With JSBSim's T-38 model, the landings worked with up to 30 kt of
 wind from the side, 25 kt from the front, 10 kt from behind, in turbulence, and with one engine from the climb on.
 
-The height above the ground comes from the simulator. Without it the board uses the height above sea level and the elevation of
-the runway. That is not exact enough for a soft landing with a GPS receiver, so a real aircraft needs a sensor for it, such as a
-laser or radar altimeter, and one for the airspeed.
+The height above the ground comes from the laser. Without it the board uses the height above sea level and the elevation of
+the runway. That gives a harder landing.
 
 ## Installing
 
 1. Download the latest release for `PYBV11` from https://micropython.org/download/PYBV11/
    and follow the installation steps on that page.
 2. Back up the scripts that are already on the board. The next step overwrites `main.py`.
-3. Copy the scripts from this directory, using a computer with the board plugged in:
+3. Compile the scripts and copy them, with the board plugged in. In this directory:
 
 ```
-pip install mpremote
-mpremote cp board/*.py :
+pip install mpremote "mpy-cross==1.29.*"
+for f in board/*.py; do mpy-cross -march=armv7emsp "$f"; done
+mpremote cp board/*.mpy board/main.py board/config.py :
+mpremote rm :main.mpy :config.mpy
 mpremote reset
 ```
 
-If the board shows a `MemoryError`, compile the largest script on the computer instead: `pip install "mpy-cross==1.29.*"`, then
-`mpy-cross -march=armv7emsp board/pilot.py`, copy `board/pilot.mpy` to the board, and remove `pilot.py` from it. The version has
+`main.py` and `config.py` stay readable, so that you can change the settings on the board.
+
+If the board has older `.py` files with the same names, delete them, because MicroPython prefers those. The version of `mpy-cross` has
 to match the MicroPython release on the board.
 
-Update the app at the same time. The board drops every sentence without a right checksum, and older versions of the
-app send some without one.
+Copying the `.py` files without compiling also works, but only just: it needs about 92 KB of memory at the start, and the board has about
+100 KB. The compiled ones need about 80 KB. Both were measured on a computer with a 32-bit build of MicroPython.
+
+Update the app at the same time. The app shows a warning when the versions do not match.
 
 `main.py` uses the USB serial port for flight data, so do not add `print` calls to it.
 Close `mpremote` before starting the simulator, because both use the same port.
@@ -150,7 +191,7 @@ The holds need FlightGear to answer quickly. At its default rate the height can 
 [docs/board-commands.md](../docs/board-commands.md#starting-flightgear):
 
 ```
-fgfs --telnet=foo,bar,100,foo,5901,bar
+fgfs --telnet=foo,bar,100,foo,5901,bar --generic=socket,out,100,127.0.0.1,5503,udp,insgns-truth
 ```
 
 Use an aircraft that can fly at 500 kt and does not override its throttles.
@@ -166,9 +207,9 @@ micropython firmware/tests/run.py take_off
 
 ## Known limits
 
-- The app does not send the throttle position. In the air, speed hold starts from
+- The board does not know the throttle position in the simulator. In the air, speed hold starts from
   `INITIAL_THROTTLE`, so the throttle can jump when you first switch it on.
 - The speed that is held on the route is the speed over the ground. In a strong wind the airspeed differs by up to the wind speed.
   High up, the airspeed that the app shows is also much lower than the real speed through the air.
-- It does not send the elevator position either. Height hold starts with the elevator centred, or where
+- It does not know the elevator position either. Height hold starts with the elevator centred, or where
   the last hold left it. Trim the aircraft for level flight first, or it can lose some height.

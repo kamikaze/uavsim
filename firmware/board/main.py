@@ -2,13 +2,9 @@
 
 import time
 
-import pyb
-from machine import I2C, SPI, Pin
-
 import config
-import pilot  # noqa: F401  The largest file. The board compiles it here, while most of its memory is still free.
-from app import App
-from lsm303 import LSM303
+import pyb
+from machine import SPI, Pin
 from ssd1322 import SSD1322
 
 
@@ -17,15 +13,23 @@ def create_display():
     return SSD1322(spi, Pin(config.OLED_DC_PIN), Pin(config.OLED_CS_PIN), Pin(config.OLED_RESET_PIN))
 
 
-def find_imu():
-    try:
-        return LSM303(I2C(config.IMU_I2C_BUS, freq=400_000))
-    except OSError:
-        return None
-
-
 def main():
-    app = App(pyb.USB_VCP(), create_display(), pyb.Switch(), find_imu(), config)
+    # First, because its picture needs one large piece of memory, which there no longer is after the rest is compiled.
+    display = create_display()
+
+    import pilot  # noqa: F401, I001  The largest file, so it comes before the others.
+    from app import App
+
+    real = [name for name, source in config.SENSORS.items() if source == 'board']
+    sources, servos = {}, None
+
+    if real or config.CONTROLS == 'servos':
+        import drivers
+
+        sources = drivers.sources(config, real)
+        servos = drivers.Servos(config) if config.CONTROLS == 'servos' else None
+
+    app = App(pyb.USB_VCP(), display, pyb.Switch(), config, sources, servos)
     data_led = pyb.LED(2)
 
     while True:

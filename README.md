@@ -1,11 +1,11 @@
 # UAVSim
-UAV simulator that sends NMEA sentences to external devices (i.e. a real UAV).
+UAV simulator that gives an external device, such as the PyBoard of a real UAV, the data of its sensors and flies the aircraft in FlightGear with its controls.
 
-The application is a single-process asyncio program with a lightweight in-memory pub/sub bus. The UI is built with PySide6 and integrated with asyncio via qasync. Components (sim, UAV, stats) run as asyncio tasks and communicate over topics like `sim.telemetry`, `uav.cmd`, `board.report` and `experiment.action`.
+The application is a single-process asyncio program with a lightweight in-memory pub/sub bus. The UI is built with PySide6 and integrated with asyncio via qasync. Components (sim, UAV, stats) run as asyncio tasks and communicate over topics like `sim.motion`, `sim.telemetry`, `board.controls`, `board.report` and `experiment.action`.
 
 ## Prerequisites
 - Python 3.15.x
-- Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1.8 or later, [started with telnet](docs/board-commands.md#starting-flightgear) on 127.0.0.1:5901
+- Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1.8 or later, [started with these options](docs/board-commands.md#starting-flightgear)
 - Optional: a PyBoard on USB. The app finds it by its USB id (`f055:9800`, the official MicroPython firmware in its default mode), also when it is plugged in later or reconnected.
 
 ## Setup with uv (recommended)
@@ -15,7 +15,7 @@ The application is a single-process asyncio program with a lightweight in-memory
 3. Run the app:
    - `uv run -m uavsim`
 
-The lines that the app and the board send each other, and the FlightGear start option that they need, are in
+The lines that the app and the board send each other, and the FlightGear start options that they need, are in
 [docs/board-commands.md](docs/board-commands.md).
 
 ## Using the app
@@ -23,12 +23,12 @@ FlightGear and the board can start, stop and restart at any time. The app connec
 
 **Map.** Drag to move the map and scroll to zoom. Right-click to move the aircraft or to add a waypoint. The line with the waypoints is the flight plan in the board, with labels for the take-off and the landing and the runways in black. The part that the aircraft has passed is blue and the part ahead is gray, with the next waypoint darker. A plan that is not sent yet is orange. The red line is the flown track.
 
-**Monitor.** Flight data, and plots of the last two minutes with the targets of the board as an orange line.
+**Monitor.** Flight data, and plots of the last two minutes with the targets of the board as an orange line. Below them is how far the board's own values are off from the true ones in FlightGear, and the delay from its motion sensor to the controls.
 
 **Experiment.** Changes the simulated world while the flight goes on:
 - Wind and turbulence apply at once and at every height. "FlightGear's weather" gives the weather back to FlightGear.
 - Height and airspeed change at once. Airspeed and engine changes need an aircraft that uses the JSBSim flight model.
-- Faults: no GPS, late flight data, and engines that stop.
+- Faults: each sensor can stop sending (silent) or repeat its last value (frozen), sensor data can be late, and engines can stop. "Sensor errors" makes noise, drift and offsets of all sensors larger, or switches them off with 0.
 - Scenarios: press "Record a new scenario", make your changes and save it. Playing it brings back the position, height, heading, speed, wind, board settings and flight plan from the start of the recording, and then repeats your changes at the same times. Switch the autopilot on yourself with the USR button. Scenarios are JSON files in `~/.local/share/uavsim/scenarios`.
 
 **Board.** The settings from the board's `config.py`, with their real values. Changes last until the board restarts. The board refuses values outside its limits.
@@ -43,8 +43,15 @@ Hold USR again at any time to take over yourself. In the air, USR continues with
 
 The airports are the ones of FlightGear 2024.1, so that the runways match its scenery. They are not for real navigation: some runways have changed since. The elevations of the runway ends come from [OurAirports](https://ourairports.com/data/). To make the list again, run `uv run -m uavsim.airports <apt.dat.gz> <runways.csv>` with `Airports/apt.dat.gz` from FlightGear's data and `runways.csv` from OurAirports.
 
+## Simulated sensors
+The board never gets the true position or attitude. It gets the bytes of the chips that a real aircraft would have, each at its own rate, and works out the rest itself. [firmware/README.md](firmware/README.md#sensors) lists the chips and says how to replace a simulated one with a real one.
+
+- In `src/uavsim/sensors.py` each chip has its noise, offset, drift, delay and range, mostly from its data sheet. Vibration and the iron in the aircraft are guesses.
+- The motion comes from FlightGear with every frame. A steady 60 frames per second or more gives the best result.
+- Not simulated: servos (the controls in FlightGear move at once), the bending of the aircraft, ice or water in the pitot tube, buildings that reflect GPS signals, and a failing power supply.
+
 ## Flight recordings
-The app records every flight to its own SQLite file, `~/.local/share/uavsim/flights/uavsim-<date>-<time>.sqlite`, 20 times per second. It also records the targets of the board, and every change that you make. An hour takes roughly 80 MB. Set `XDG_DATA_HOME` to keep the files somewhere else. Close the plot first and then the app; the recording is then a single file. If a `-wal` file is left beside it, copy that too.
+The app records every flight to its own SQLite file, `~/.local/share/uavsim/flights/uavsim-<date>-<time>.sqlite`, 20 times per second. It also records the targets of the board, what the board has worked out and how far that is off, and every change that you make. An hour takes roughly 80 MB. Set `XDG_DATA_HOME` to keep the files somewhere else. Close the plot first and then the app; the recording is then a single file. If a `-wal` file is left beside it, copy that too.
 
 Plot a value, also while the flight is still being recorded:
 

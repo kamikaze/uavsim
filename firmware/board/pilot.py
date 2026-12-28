@@ -3,6 +3,7 @@
 from math import atan2, degrees, radians, tan
 
 from control import GRAVITY, MS_PER_KNOT, EnergyHold, control_reach, decimal_degrees, limit, turn
+from estimator import expected_airspeed
 from guidance import LineGuidance
 from route import Route, distance
 from runway import Runway
@@ -42,6 +43,9 @@ class Pilot:
     BACK_SECONDS = 3  # To come back to the centre line on the ground
     STEER_GAIN = 0.6  # Rate of turn for each degree
     FASTEST_TURN = 3  # Degrees per second, on the ground
+    COURSE_KT = 40  # Below this speed the course is not exact enough to steer by.
+    SLIDE_SECONDS = 3
+    MOST_SLIDE = 4  # Degrees
     STEADY = 1  # How fast the steady rudder takes over, per second
     SLOWEST = 0.87  # Times the approach speed, when gear and flaps are out.
     TOO_LONG = 'No touchdown on the first half of the runway, trying again'
@@ -73,7 +77,9 @@ class Pilot:
         self._fast = False  # Fast enough for gear and flaps to stay in
         self._rotating = False
         self._airspeed = 0.0  # knots
+        self._measured = False  # True while the airspeed comes from a sensor
         self._steady = 0.0  # Rudder against a crosswind
+        self._slide = 0.0  # Degrees from the heading to the course on the ground
         self._seconds = 0.0  # In this phase
         self._last_pitch = 0.0
         self._last_heading = 0.0
@@ -84,6 +90,18 @@ class Pilot:
     @property
     def on(self):
         return self.phase not in (OFF, LANDED)
+
+    @property
+    def on_ground(self):
+        return self.phase in ON_GROUND
+
+    @property
+    def airspeed(self):
+        """Knots. Without an airspeed sensor it is a guess from the speed over the ground."""
+        return self._airspeed
+
+    def _airspeed_of(self, t):
+        return expected_airspeed(t.speed_kt, t.altitude_m) if t.airspeed_kt is None else t.airspeed_kt
 
     def configure(self):
         """Takes over changed settings, also in flight."""
@@ -96,7 +114,7 @@ class Pilot:
 
     def engage(self, t):
         """Takes off from the departure runway, or goes on with the route when the aircraft is flying."""
-        self._airspeed = t.speed_kt if t.airspeed_kt is None else t.airspeed_kt
+        self._airspeed = self._airspeed_of(t)
         self.bank = self.rudder = 0.0
         self._circuit = self._fast = self._by_airspeed = False
         self._wanted_m = None
@@ -132,9 +150,9 @@ class Pilot:
 
     def release(self):
         """Hands over the controls. On the ground the aircraft stops, in the air it goes on as steadily as it can."""
-        if self.phase in ON_GROUND or self.phase == FLARE:
+        if self.on_ground or self.phase == FLARE:
             self.energy.throttle = 0.0
-        if self.phase in ON_GROUND:
+        if self.on_ground:
             self.brakes = self.config.BRAKING
 
         self.energy.release()
@@ -238,7 +256,12 @@ class Pilot:
             return
 
         self._seconds += dt
-        self._airspeed = t.speed_kt if t.airspeed_kt is None else t.airspeed_kt
+        self._airspeed = self._airspeed_of(t)
+        measured = t.airspeed_kt is not None
+        if measured != self._measured:
+            self._measured = measured
+            if self._by_airspeed:
+                self.energy.measure_speed(self._airspeed)  # Another source, so the jump is not a real one.
         self.energy.pitch_rate = (t.pitch - self._last_pitch) / dt if 0 < dt < 0.5 else 0
         self._yaw_rate = turn(self._last_heading, t.heading) / dt if 0 < dt < 0.5 else 0
         lowest = self.config.MIN_AIRSPEED_KT
@@ -264,11 +287,11 @@ class Pilot:
         else:
             self._roll_out(t, dt)
 
-        if self.phase in ON_GROUND:
+        if self.on_ground:
             self.roll_trim = 0.0
         elif abs(self.bank - t.roll) < self.TRIM_BANK:
             # Against uneven thrust, for example with one engine.
-            reach = control_reach(t.airspeed_kt, self.config.CONTROL_SPEED_KT)
+            reach = control_reach(self._airspeed, self.config.CONTROL_SPEED_KT)
             change = self.TRIM_ROLL * reach * self.config.AILERON_PER_BANK_ERROR * (self.bank - t.roll) * dt
             self.roll_trim = limit(self.roll_trim + change, self.config.MAX_AILERON)
 
@@ -276,7 +299,7 @@ class Pilot:
 
     def _hold_energy(self, t, dt):
         speed = self._airspeed if self._by_airspeed else t.speed_kt
-        self.energy.update(speed, t.altitude_m, dt, t.airspeed_kt)
+        self.energy.update(speed, t.altitude_m, dt, self._airspeed)
 
     def _use_airspeed(self):
         if not self._by_airspeed:
@@ -300,7 +323,12 @@ class Pilot:
         along, right = self._runway.locate(t.lat, t.lon)
         speed = max(t.speed_kt * MS_PER_KNOT, 5)
         back = limit(degrees(atan2(-right, self.BACK_SECONDS * speed)), 10)
-        error = turn(t.heading, self._runway.course) + back
+        # The course over the ground is more exact than a compass, so it corrects the heading. Slowly, because the
+        # aircraft also slides a little.
+        if t.speed_kt > self.COURSE_KT and t.course is not None:
+            difference = turn(t.heading, t.course)
+            self._slide = limit(self._slide + (difference - self._slide) * dt / self.SLIDE_SECONDS, self.MOST_SLIDE)
+        error = turn(t.heading + self._slide, self._runway.course) + back
         # Through the rate of turn, so that the aircraft does not weave.
         change = self.config.STEERING * (limit(self.STEER_GAIN * error, self.FASTEST_TURN) - self._yaw_rate)
         # The steady part holds the aircraft against a crosswind, which pushes the nose into the wind.
@@ -317,7 +345,7 @@ class Pilot:
         self.energy.centre()
         self._by_airspeed = self._rotating = self._off_ground = False
         self._last_pitch, self._last_heading = t.pitch, t.heading
-        self._steady = 0.0
+        self._steady = self._slide = 0.0
         if t.height_m is not None:
             self.wheels_m = t.height_m
         self._from = self._runway.locate(t.lat, t.lon)[0]
@@ -504,7 +532,7 @@ class Pilot:
         along, _ = self._follow_runway(t, self.FLARE_BANK)
         self.energy.throttle = max(0, self.energy.throttle - self.THROTTLE_BACK * dt)
         self.energy.climb(
-            -max(0, height) / c.FLARE_SECONDS - self.TOUCHDOWN_SINK, t.speed_kt, t.altitude_m, dt, t.airspeed_kt
+            -max(0, height) / c.FLARE_SECONDS - self.TOUCHDOWN_SINK, t.speed_kt, t.altitude_m, dt, self._airspeed
         )
         # In a crosswind the aircraft points beside the runway. It turns the nose just before the wheels touch,
         # because the wind starts to push it aside from then on.
@@ -522,7 +550,7 @@ class Pilot:
         self.energy.throttle = 0.0
         self.brakes = 0
         if self.phase == FLARE:
-            self._steady = 0.0
+            self._steady = self._slide = 0.0
         elevator = self.energy.elevator
         self.energy.release()
         self.energy.elevator = elevator

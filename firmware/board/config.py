@@ -7,11 +7,51 @@ OLED_RESET_PIN = 'Y1'
 OLED_CS_PIN = 'Y5'
 OLED_REFRESH_MS = 100
 
-# LSM303 compass on I2C bus 2 (SCL=Y9, SDA=Y10). The board also works without it.
-IMU_I2C_BUS = 2
+# Where the data of each sensor comes from: 'app' for one that the desktop app simulates, or 'board' for a real one
+# that is wired to the board. Nothing else changes with it.
+SENSORS = {
+    'imu': 'app',  # Gyroscope and accelerometer ICM-42688-P, on SPI bus 1 (SCK=X6, MISO=X7, MOSI=X8)
+    'compass': 'app',  # LSM303DLHC, on the I2C bus
+    'baro': 'app',  # Barometer LPS22HB, on the I2C bus
+    'airspeed': 'app',  # Pitot tube with an MS4525DO, on the I2C bus
+    'height': 'app',  # Laser LightWare SF11/C, pointing down, on the I2C bus
+    'gps': 'app',  # A receiver that sends NMEA sentences, on a serial port
+}
+# Where the controls go: 'app' moves the aircraft in the simulator, 'servos' the real one.
+CONTROLS = 'app'
 
-# Drop sentences that have a wrong or no NMEA checksum.
-VERIFY_CHECKSUM = True
+# Wiring and calibration of the real sensors. The simulated ones need none of it.
+I2C_BUS = 2  # SCL=Y9, SDA=Y10
+IMU_SPI_BUS = 1
+IMU_CS_PIN = 'X5'
+GPS_UART = 4  # TX=X1, RX=X2
+GPS_BAUD = 9600
+# How the real chips are mounted: the axes of the chip that point forward, right and down, from 1 to 3, with a minus
+# for the opposite direction. (1, -2, -3) is a chip with x forward and z up, as the app simulates it.
+IMU_AXES = (1, -2, -3)
+COMPASS_AXES = (1, -2, -3)
+# What the compass shows because of iron and magnets in the aircraft, in gauss, for x, y and z of the chip.
+COMPASS_OFFSET = (0, 0, 0)
+# How old a position from the GPS receiver is when it arrives.
+GPS_DELAY_MS = 120
+# The pitot sensor measures up to this pressure. 5 psi is enough for 450 kt, 1 psi for 210 kt.
+AIRSPEED_RANGE_PSI = 5
+# What it shows without wind, in Pa. The board measures it too, whenever the aircraft stands still.
+AIRSPEED_ZERO_PA = 0
+# The laser sees nothing further away.
+HEIGHT_RANGE_M = 100
+
+# Real controls. For each: pin, timer, channel, pulse length in microseconds in the middle (throttle, gear, flaps and
+# brakes: at 0) and its change up to 1, negative for the other direction. None for a missing control.
+SERVOS = {
+    'throttle': ('X3', 9, 1, 1000, 1000),
+    'aileron': ('X4', 9, 2, 1500, 400),
+    'elevator': ('X9', 4, 1, 1500, 400),
+    'rudder': ('X10', 4, 2, 1500, 400),
+    'gear': None,
+    'flaps': None,
+    'brakes': None,
+}
 
 # Speed and height hold work together (total energy control): the throttle corrects both errors, and the
 # elevator holds the height, or gives some of it up for speed when the throttle is at a limit.
@@ -106,13 +146,12 @@ BRAKE_SPEED_KT = 140  # The brakes start below this speed.
 # The height above the ground in the flight data when the aircraft stands on its wheels. Measured before a take-off.
 WHEEL_HEIGHT_M = 1
 
-THROTTLE_INTERVAL_MS = 200
-AILERON_INTERVAL_MS = 100
-ELEVATOR_INTERVAL_MS = 100
-RUDDER_INTERVAL_MS = 100
+# How often the autopilot moves the controls.
+CONTROL_INTERVAL_MS = 40
 # How often the app hears what the board is doing.
 STATE_INTERVAL_MS = 500
-# Release the holds when position, speed or attitude has not arrived for this long.
+ESTIMATE_INTERVAL_MS = 250
+# A sensor that is silent for this long has failed. Without GPS or motion sensor the autopilot switches off.
 TELEMETRY_TIMEOUT_MS = 2000
 
 # Holding the USR button this long switches the holds. A shorter press changes the screen.
