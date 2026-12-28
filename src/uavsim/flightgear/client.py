@@ -1,9 +1,15 @@
+"""Talks to FlightGear's telnet server without waiting for each answer.
+
+FlightGear handles everything that it has received once per frame. So a whole set of values takes one or two
+frames when it is asked for at once, but dozens of frames when it is asked for one by one.
+"""
+
+import asyncio
 import logging
 import math
 import re
-import socket
-
-import telnetlib3
+from collections.abc import Iterable
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +28,44 @@ FG_COMMANDS = {
     AP_CMD_ELEVATOR: ('/controls/flight/elevator', -1.0, 1.0),
     AP_CMD_RUDDER: ('/controls/flight/rudder', -1.0, 1.0),
 }
-FG_PROP_REGEXP = re.compile(r'([^=]*)\s+=\s*\'([^\']*)\'\s*\(([^\r]*)\)')
+
+CLOCK = '/sim/time/elapsed-sec'
+# FlightGear property: name in the telemetry and in flight recordings. Add a line here to record another value.
+SIGNALS = {
+    '/position/latitude-deg': 'latitude-deg',
+    '/position/longitude-deg': 'longitude-deg',
+    '/position/altitude-ft': 'altitude-ft',
+    '/position/altitude-agl-ft': 'altitude-agl-ft',
+    '/orientation/heading-deg': 'heading-deg',
+    '/orientation/roll-deg': 'roll-deg',
+    '/orientation/pitch-deg': 'pitch-deg',
+    '/orientation/track-deg': 'track-deg',
+    '/orientation/alpha-deg': 'alpha-deg',
+    '/velocities/airspeed-kt': 'airspeed-kt',
+    '/velocities/groundspeed-kt': 'groundspeed-kt',
+    '/velocities/vertical-speed-fps': 'vertical-speed-fps',
+    '/velocities/mach': 'mach',
+    '/velocities/uBody-fps': 'uBody-fps',
+    '/controls/engines/engine[0]/throttle': 'throttle',
+    '/controls/engines/engine[1]/throttle': 'throttle-2',
+    '/controls/flight/aileron': 'aileron',
+    '/controls/flight/elevator': 'elevator',
+    '/controls/flight/rudder': 'rudder',
+    '/engines/engine[0]/running': 'engine-running',
+    '/engines/engine[1]/running': 'engine-2-running',
+    '/environment/wind-from-heading-deg': 'wind-from-heading-deg',
+    '/environment/wind-speed-kt': 'wind-speed-kt',
+    '/environment/turbulence/magnitude-norm': 'turbulence-norm',
+    '/sim/frame-rate': 'frame-rate',
+    '/sim/freeze/master': 'paused',
+    CLOCK: 'elapsed-sec',  # Last, because it completes a set.
+}
+REQUEST = ''.join(f'get {name}\r\n' for name in SIGNALS).encode()
+
+FG_PROP_REGEXP = re.compile(r'(/[^=>]*?)\s+=\s*\'([^\']*)\'\s*\(([^)]*)\)')
+
+# More requests than this under way would only make the answers older.
+MAX_PENDING = 2
 
 
 def parse_command(line):
@@ -50,86 +93,79 @@ def parse_command(line):
     return cmd_id, name, data
 
 
-class AbstractClient:
-    def __init__(self, host, port):
-        self.host = host
-        self.port = port
-        self.conn = None
-        self.last_cmds = {}
+def parse_property(line: str) -> tuple[str, float | bool | str] | None:
+    """Splits an answer such as "/position/altitude-ft = '15000' (double)" into name and value."""
+    match = FG_PROP_REGEXP.search(line)
 
-    def connect(self):
-        raise NotImplementedError
+    if not match or not match[2]:
+        return None
 
-    def read_telemetry(self):
-        pass
+    name, value, kind = match.groups()
 
-    def send_command(self, cmd):
-        pass
+    if kind == 'bool':
+        return name, value == 'true'
 
-    def set_property(self, name, value):
-        pass
+    if kind in ('double', 'float', 'int', 'long'):
+        try:
+            return name, float(value)
+        except ValueError:
+            return None
 
-    def set_position(self, lat, lon):
-        pass
+    return name, value
 
 
-class TelnetClient(AbstractClient):
-    def connect(self):
-        if not self.conn:
-            self.conn = telnetlib3.Telnet(host=self.host, port=self.port)
+class TelnetClient:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self._reader = reader
+        self._writer = writer
+        self._last_commands = {}
+        self._pending = 0
 
-    def set_property(self, name, value):
-        cmd = f'set {name} {value}\r\n'
-        logger.info(cmd)
+    @classmethod
+    async def connect(cls, host: str, port: int) -> TelnetClient:
+        return cls(*await asyncio.open_connection(host, port))
 
-        self.conn.write(cmd.encode('ascii'))
-        self.conn.read_until(b'/> ')
+    def close(self) -> None:
+        self._writer.close()
 
-    def send_command(self, cmd):
-        cmd_id, name, data = parse_command(cmd)
+    def set_properties(self, properties: Iterable[tuple[str, object]]) -> None:
+        for name, value in properties:
+            text = str(value).lower() if isinstance(value, bool) else value
+            self._writer.write(f'set {name} {text}\r\n'.encode('ascii'))
 
-        last_cmd = self.last_cmds.get(cmd_id)
-        logger.info(f'{cmd_id} {last_cmd}')
+    def send_command(self, line: str) -> None:
+        cmd_id, name, data = parse_command(line)
 
-        if last_cmd == data:
-            return
+        if self._last_commands.get(cmd_id) != data:
+            self._last_commands[cmd_id] = data
+            self.set_properties([(name, data)])
 
-        self.set_property(name, data)
-        self.last_cmds[cmd_id] = data
+    def request_telemetry(self) -> None:
+        """Asks for a set of values, unless FlightGear is still busy with earlier requests."""
+        if self._pending < MAX_PENDING:
+            self._pending += 1
+            self._writer.write(REQUEST)
 
-    def set_position(self, lat, lon):
-        self.set_property('position/latitude-deg', lat)
-        self.set_property('position/longitude-deg', lon)
-
-    def read_fg_data(self, path):
-        self.conn.write(f'ls {path}\r\n'.encode('ascii'))
-        received_data = self.conn.read_until(b'/> ').decode('ascii')
+    async def read_telemetry(self) -> dict:
+        """Waits for the next complete set of values. A value that the aircraft doesn't have is left out."""
         telemetry = {}
 
-        for row in received_data.split('\r\n')[:-1]:
-            match = FG_PROP_REGEXP.match(row)
+        while True:
+            line = await self._reader.readline()
 
-            if not match:
+            if not line.endswith(b'\n'):
+                msg = 'FlightGear closed the connection'
+                raise ConnectionResetError(msg)
+
+            found = parse_property(line.decode('ascii', errors='replace'))
+
+            if found is None or found[0] not in SIGNALS:
                 continue
 
-            key, value, t = match.groups()
+            name, value = found
+            telemetry[SIGNALS[name]] = value
 
-            if not value:
-                continue
-
-            if t == 'double':
-                # TODO: use Decimal when AutobahnPython will start using cbor2 which supports this
-                value = float(value)
-            elif t == 'bool':
-                value = value == 'true'
-
-            telemetry[key] = value
-
-        return telemetry
-
-
-class UDPClient(AbstractClient):
-    def connect(self):
-        if not self.conn:
-            self.conn = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.conn.bind((self.host, self.port))
+            if name == CLOCK:
+                self._pending -= 1
+                telemetry['dt'] = datetime.now(tz=UTC).timestamp()
+                return telemetry

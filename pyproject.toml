@@ -28,7 +28,6 @@ dependencies = [
     "numpy",
     "pyqtgraph",
     "pyserial",
-    "telnetlib3",
 ]
 
 [project.urls]
@@ -58,7 +57,7 @@ exclude = ["tests"]
 
 [tool.setuptools.package-data]
 uavsim = [
-  "resources/main.qml",
+  "resources/*.qml",
   "resources/images/**",
 ]
 
@@ -134,8 +133,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["DTZ", "S101"]
-# Flight recordings go to /tmp by design.
-"src/uavsim/recording.py" = ["S108"]
 
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "double"

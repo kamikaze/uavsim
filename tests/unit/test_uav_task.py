@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from uavsim import uav_task
+from uavsim.board import BoardState, Parameter
 from uavsim.bus import TopicBus
+from uavsim.nmea import add_checksum
 
 PYBOARD = SimpleNamespace(device='/dev/ttyACM1', vid=0xF055, pid=0x9800)
 OTHER_USB = SimpleNamespace(device='/dev/ttyACM0', vid=0x2341, pid=0x0043)
@@ -20,7 +22,10 @@ TELEMETRY = {
     'roll-deg': -3.25,
     'pitch-deg': 4.5,
     'groundspeed-kt': 251.7,
+    'airspeed-kt': 230.25,
+    'track-deg': 275.0,
 }
+KP = {'action': 'parameter', 'name': 'KP', 'value': 0.25}
 
 
 class FakeBoard:
@@ -94,8 +99,8 @@ def test_detects_nothing_without_a_pyboard(ports):
 async def test_keeps_running_without_a_board(bus, ports):
     task = asyncio.create_task(uav_task.run_uav())
     await asyncio.sleep(0.05)
-    await bus.publish('sim.telemetry', TELEMETRY)
-    await bus.publish('map.pid', (1.0, 2.0, 3.0))
+    bus.publish('sim.telemetry', TELEMETRY)
+    bus.publish('experiment.action', KP)
     await asyncio.sleep(0.05)
 
     assert not task.done()
@@ -112,19 +117,20 @@ async def test_keeps_running_when_the_given_port_does_not_exist(bus, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sends_telemetry_and_pid_to_a_board_plugged_in_later(bus, ports, board):
+async def test_sends_telemetry_and_settings_to_a_board_plugged_in_later(bus, ports, board):
     task = asyncio.create_task(uav_task.run_uav())
     await asyncio.sleep(0.05)
     ports.append(as_port(board))
     await asyncio.sleep(0.05)
-    await bus.publish('sim.telemetry', TELEMETRY)
-    await bus.publish('map.pid', (1.0, 2.0, 3.0))
+    bus.publish('sim.telemetry', TELEMETRY)
+    bus.publish('experiment.action', KP)
 
     async with asyncio.timeout(2):
         await board.wait_for(b'$GPGGA,')
         await board.wait_for(b'$GPRMC,')
-        await board.wait_for(b'$EXINJ,271.5,-3.25,4.5,271.5,NA\n')
-        await board.wait_for(b'$EXTPID,1.0,2.0,3.0,NA\n')
+        await board.wait_for(b'$EXAIR,230.25*')
+        await board.wait_for(b'$EXINJ,271.500,-3.250,4.500,271.500,NA*')
+        await board.wait_for(b'$EXSET,KP,0.25*')
     await stop(task)
 
 
@@ -152,15 +158,85 @@ async def test_reconnects_after_the_board_is_unplugged(bus, ports, board):
 
     ports.clear()
     board.unplug()
-    await bus.publish('sim.telemetry', TELEMETRY)
+    bus.publish('sim.telemetry', TELEMETRY)
     await asyncio.sleep(0.05)
     assert not task.done()
 
     replacement = FakeBoard()
     ports.append(as_port(replacement))
     await asyncio.sleep(0.05)
-    await bus.publish('map.pid', (1.0, 2.0, 3.0))
+    bus.publish('experiment.action', KP)
 
     async with asyncio.timeout(2):
-        await replacement.wait_for(b'$EXTPID,1.0,2.0,3.0,NA\n')
+        await replacement.wait_for(b'$EXSET,KP,0.25*')
+    await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_asks_for_the_settings_until_the_board_answers(bus, board, monkeypatch):
+    monkeypatch.setattr(uav_task, 'ASK_INTERVAL', 0.05)
+    reports, commands = bus.subscribe('board.report'), bus.subscribe('uav.cmd')
+    task = asyncio.create_task(uav_task.run_uav(board.path))
+
+    async with asyncio.timeout(2):
+        await board.wait_for(b'$EXGET*')
+        board.received = b''
+        await board.wait_for(b'$EXGET*')
+
+    board.send(b'$EXPAR,KP,damaged*00\r\n')
+    for body in ('EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01'):
+        board.send(f'{add_checksum(body)}\r\n'.encode())
+
+    assert await asyncio.wait_for(reports.get(), 2) == Parameter('KP', 0.05, 0, 1, optional=False, default=0.05)
+    assert isinstance(await asyncio.wait_for(reports.get(), 2), BoardState)
+    assert commands.empty()
+
+    await asyncio.sleep(0.1)
+    board.received = b''
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await board.wait_for(b'$EXGET*')
+    await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_lost_gps_and_delay(bus, board):
+    task = asyncio.create_task(uav_task.run_uav(board.path))
+    await asyncio.sleep(0.05)
+    bus.publish('experiment.action', {'action': 'gps', 'lost': True})
+    await asyncio.sleep(0.01)
+    bus.publish('sim.telemetry', TELEMETRY)
+
+    async with asyncio.timeout(2):
+        await board.wait_for(b'$EXINJ')
+    assert b'$GP' not in board.received
+
+    board.received = b''
+    bus.publish('experiment.action', {'action': 'gps', 'lost': False})
+    bus.publish('experiment.action', {'action': 'delay', 'seconds': 0.3})
+    await asyncio.sleep(0.01)
+    bus.publish('sim.telemetry', TELEMETRY)
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await board.wait_for(b'$GPGGA')
+    async with asyncio.timeout(2):
+        await board.wait_for(b'$GPGGA')
+    await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_a_board_that_does_not_read_never_holds_up_the_app(bus, board):
+    task = asyncio.create_task(uav_task.run_uav(board.path))
+    await asyncio.sleep(0.05)
+    longest = 0
+
+    for _ in range(200):  # Several times the size of the buffer
+        before = asyncio.get_running_loop().time()
+        bus.publish('sim.telemetry', TELEMETRY)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        longest = max(longest, asyncio.get_running_loop().time() - before)
+
+    assert longest < 0.1
     await stop(task)

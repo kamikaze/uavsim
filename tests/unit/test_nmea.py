@@ -4,7 +4,7 @@ from operator import xor
 
 import pytest
 
-from uavsim.nmea import add_checksum, format_angle, generate_nmea_sentences
+from uavsim.nmea import add_checksum, attitude_sentences, format_angle, gps_sentences, split_sentence
 
 # NMEA keeps 4 decimals of a minute, so rounding moves a position by at most half of the last one.
 TOLERANCE_DEG = 0.00005 / 60 + 1e-9
@@ -31,6 +31,8 @@ def telemetry(lat: float = 56.92, lon: float = 23.9711) -> dict:
         'roll-deg': -3.25,
         'pitch-deg': 4.5,
         'groundspeed-kt': 251.7,
+        'airspeed-kt': 230.25,
+        'track-deg': 275.125,
     }
 
 
@@ -51,7 +53,7 @@ def decode_angle(text: str, half: str, degree_digits: int) -> float:
 
 @pytest.mark.parametrize(('lat', 'lon'), POSITIONS)
 def test_sentences_decode_to_the_input_position(lat, lon):
-    gpgga, gprmc, _ = generate_nmea_sentences(telemetry(lat, lon))
+    gpgga, gprmc = gps_sentences(telemetry(lat, lon))
 
     for fields in (decode(gpgga)[2:6], decode(gprmc)[3:7]):
         assert decode_angle(fields[0], fields[1], 2) == pytest.approx(lat, abs=TOLERANCE_DEG)
@@ -79,9 +81,20 @@ def test_checksum_of_a_published_sentence():
 
 
 def test_other_fields():
-    gpgga, gprmc, exinj = generate_nmea_sentences(telemetry())
+    gpgga, gprmc = gps_sentences(telemetry())
+    exair, exinj = attitude_sentences(telemetry())
 
     assert decode(gpgga)[9:11] == ['30.48', 'M']
     assert decode(gprmc)[2] == 'A'
-    assert decode(gprmc)[7] == '251.70'
-    assert exinj == '$EXINJ,271.5,-3.25,4.5,271.5,NA'
+    assert decode(gprmc)[7:9] == ['251.70', '275.12']
+    assert decode(exair) == ['EXAIR', '230.25']
+    assert decode(exinj) == ['EXINJ', '271.500', '-3.250', '4.500', '271.500', 'NA']
+
+
+def test_split_sentence_refuses_damaged_lines():
+    line = add_checksum('EXPAR,KP,0.05')
+
+    assert split_sentence(line) == ['EXPAR', 'KP', '0.05']
+
+    for damaged in ('', '$', 'EXPAR,KP', line[:-1], line.replace('KP', 'KI'), line[1:], '$EXPAR,KP,\ufffd*00'):
+        assert split_sentence(damaged) is None
