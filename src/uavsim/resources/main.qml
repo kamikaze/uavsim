@@ -190,10 +190,10 @@ ApplicationWindow {
                 path: appWin.planPath()
             }
 
-            Repeater {
+            MapItemView {
                 model: [appWin.shownPlan.departure, appWin.shownPlan.arrival].filter(runway => runway.name !== undefined)
 
-                MapPolyline {
+                delegate: MapPolyline {
                     required property var modelData
 
                     line.width: 7
@@ -232,6 +232,70 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+
+            // The label of the take-off is above its point and the one of the landing below, because both can be on one runway.
+            component RunwayMarker: MapQuickItem {
+                id: runwayMarker
+
+                required property var runway
+                required property string title
+                required property bool above
+                property bool next: false
+                readonly property color fill: appWin.draft ? "#f28c28" : next ? "#20a050" : "#2468d8"
+
+                visible: runway.name !== undefined
+                coordinate: visible ? appWin.runwayStart(runway) : QtPositioning.coordinate(0, 0)
+                anchorPoint.x: sourceItem.width / 2
+                anchorPoint.y: above ? sourceItem.height - 7 : 7
+
+                sourceItem: Item {
+                    width: label.width
+                    height: label.height + 18
+
+                    Rectangle {
+                        x: parent.width / 2 - 7
+                        y: runwayMarker.above ? parent.height - 14 : 0
+                        width: 14
+                        height: 14
+                        radius: 7
+                        color: runwayMarker.fill
+                        border.color: "white"
+                        border.width: 2
+                    }
+                    Rectangle {
+                        id: label
+                        y: runwayMarker.above ? 0 : 18
+                        width: labelText.implicitWidth + 16
+                        height: 24
+                        radius: 12
+                        color: runwayMarker.fill
+                        border.color: "white"
+                        border.width: 2
+
+                        Text {
+                            id: labelText
+                            anchors.centerIn: parent
+                            color: "white"
+                            font.pixelSize: 12
+                            font.bold: true
+                            text: runwayMarker.title + " " + (runwayMarker.runway.name ?? "")
+                        }
+                    }
+                }
+            }
+
+            RunwayMarker {
+                runway: appWin.shownPlan.departure
+                title: "Take-off"
+                above: true
+            }
+
+            RunwayMarker {
+                runway: appWin.shownPlan.arrival
+                title: "Landing"
+                above: false
+                next: appWin.board.waypoint === appWin.shownRoute.length + 1
             }
 
             MapQuickItem {

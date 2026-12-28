@@ -21,7 +21,7 @@ The lines that the app and the board send each other, and the FlightGear start o
 ## Using the app
 FlightGear and the board can start, stop and restart at any time. The app connects to them again.
 
-**Map.** Drag to move the map and scroll to zoom. Right-click to move the aircraft or to add a waypoint. The blue line is the flight plan in the board, with the runways in black, the green number its next waypoint, and the red line the flown track.
+**Map.** Drag to move the map and scroll to zoom. Right-click to move the aircraft or to add a waypoint. The blue line is the flight plan in the board, with labels for the take-off and the landing and the runways in black. The aircraft flies to the green waypoint or label next. The red line is the flown track.
 
 **Monitor.** Flight data, and plots of the last two minutes with the targets of the board as an orange line.
 
