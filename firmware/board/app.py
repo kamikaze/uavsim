@@ -4,10 +4,10 @@ import time
 
 import dashboard
 import link
-from control import EnergyHold, decimal_degrees, limit
-from guidance import LineGuidance
+from control import control_reach, limit
 from parameters import LIMITS, allowed
-from route import Route
+from pilot import ON_GROUND, Pilot
+from runway import Runway
 
 
 class App:
@@ -21,13 +21,14 @@ class App:
         self.defaults = {name: getattr(config, name) for name, _, _ in LIMITS}
         self.reader = link.LineReader()
         self.telemetry = link.Telemetry()
-        self.energy = EnergyHold(config)
-        self.route = Route(config.WAYPOINTS, config.MAX_BANK, config.ARRIVAL_M, config.ROLL_SECONDS)
-        self.guidance = LineGuidance(config.L1_PERIOD, config.L1_DAMPING, config.MAX_BANK)
-        self.bank = 0.0  # The bank to fly
+        self.pilot = Pilot(config)
+        self.energy = self.pilot.energy
+        self.route = self.pilot.route
+        self.runways = {link.DEPARTURE: config.DEPARTURE, link.ARRIVAL: config.ARRIVAL}
         self._last_set = None  # The flight data used last
         self._replies = []  # Requests to answer, one in each step so that the control loop goes on
         self._new_route = []
+        self._new_runways = {}
         self.north = None
         self.screen = 0
         self.link_ok = False
@@ -39,6 +40,7 @@ class App:
         self._last_throttle_at = now
         self._last_aileron_at = now
         self._last_elevator_at = now
+        self._last_rudder_at = now
         self._last_state_at = now
         self._last_draw_at = now
         self._pressed_at = None
@@ -51,7 +53,7 @@ class App:
         if self.link_ok and time.ticks_diff(now, self._last_speed_at) > self.config.TELEMETRY_TIMEOUT_MS:
             self.link_ok = False
 
-        if self.energy.engaged and not self._can_hold(now):
+        if self.pilot.on and not self._can_hold(now):
             self._release()
 
         self._check_button(now)
@@ -99,85 +101,99 @@ class App:
         self._last_update_at = now
         current = (t.lat, t.lon, t.altitude_m, t.speed_kt, t.heading, t.roll, t.pitch)
 
-        if current == self._last_set:  # The simulator is paused, so the errors must not add up.
+        # The simulator is paused, so the errors must not add up. An aircraft
+        # on the ground stands still too.
+        if current == self._last_set and self.pilot.phase not in ON_GROUND:
             return
 
         self._last_set = current
 
-        if not self.energy.engaged:
-            return
+        if not self._recent('$EXAIR', now):
+            t.airspeed_kt = t.height_m = None
 
-        lat, lon = decimal_degrees(t.lat), decimal_degrees(t.lon)
-        track = t.heading if t.course is None else t.course
-
-        if self.route.update(lat, lon, track, t.speed_kt):
-            height = self.route.waypoint()[2]
-            if height is not None:
-                self.energy.target_m = height
-
-        self.bank = self.guidance.bank(lat, lon, track, t.speed_kt, self.route.start, self.route.waypoint())
-        self.energy.update(t.speed_kt, t.altitude_m, dt, t.airspeed_kt if self._recent('$EXAIR', now) else None)
+        if self.pilot.on:
+            self.pilot.update(t, dt)
+            if not self.pilot.on:  # The aircraft has landed and stands still.
+                self._send_all()
 
     def _handle_request(self, kind, *args):
         """Answers the app, or changes a setting or the route for it."""
         if kind == 'get':
-            count = len(self.route.waypoints)
             self._replies = [('parameter', name) for name, _, _ in LIMITS]
-            self._replies += [('waypoint', i) for i in range(count)]
+            self._reply_plan()
         elif kind == 'set':
             name, value = args
             if allowed(name, value):
                 self._set_parameter(name, value)
             if any(name == known for known, _, _ in LIMITS):
                 self._replies.append(('parameter', name))  # The old value, if the new one was refused
+        elif kind == 'runway':
+            self._new_runways[args[0]] = args[1]
         elif kind == 'waypoint':
             self._collect_waypoint(*args)
+
+    def _reply_plan(self):
+        self._replies += [('runway', link.DEPARTURE), ('runway', link.ARRIVAL)]
+        # Without waypoints a single line with the number 0 says so.
+        self._replies += [('waypoint', i) for i in range(max(1, len(self.pilot.waypoints)))]
 
     def _set_parameter(self, name, value):
         c = self.config
         setattr(c, name, value)
-        self.energy.configure(c)
-        self.route.max_bank, self.route.arrival_m, self.route.roll_seconds = c.MAX_BANK, c.ARRIVAL_M, c.ROLL_SECONDS
-        self.guidance.period, self.guidance.damping, self.guidance.max_bank = c.L1_PERIOD, c.L1_DAMPING, c.MAX_BANK
+        self.pilot.configure()
 
-        if self.energy.engaged and value is not None:
-            if name == 'TARGET_SPEED_KT':
-                self.energy.target_kt = value
-            elif name == 'TARGET_ALTITUDE_M':
-                self.energy.target_m = value
+        if self.pilot.on and name == 'TARGET_ALTITUDE_M' and value is not None:
+            self.pilot.change_height(value)
 
     def _collect_waypoint(self, number, count, waypoint):
         """Takes over a new route once all its waypoints have arrived in order."""
-        if number == 1:
+        if number <= 1:
             self._new_route = []
 
-        if len(self._new_route) != number - 1:
-            self._new_route = []
-            return
+        if count:
+            if len(self._new_route) != number - 1:
+                self._new_route = []
+                return
 
-        self._new_route.append(waypoint)
+            self._new_route.append(waypoint)
 
-        if number < count:
-            return
+            if number < count:
+                return
 
-        self.route.replace(tuple(self._new_route))
-        self._new_route = []
-        self._replies += [('waypoint', i) for i in range(count)]
-        t = self.telemetry
+        waypoints, self._new_route = tuple(self._new_route), []
+        self._change_plan(waypoints)
 
-        if self.energy.engaged:
-            self.route.begin(decimal_degrees(t.lat), decimal_degrees(t.lon))
-            height = self.route.height()
-            if height is not None:
-                self.energy.target_m = height
+    def _change_plan(self, waypoints):
+        """Waypoints come last, so they complete the plan. A runway that was not sent stays."""
+        runways = dict(self.runways)
+        runways.update(self._new_runways)
+        self._new_runways = {}
+        departure, arrival = [
+            Runway(*runways[kind]) if runways[kind] else None for kind in (link.DEPARTURE, link.ARRIVAL)
+        ]
+
+        if not waypoints and arrival is None:
+            self.pilot.message = 'A plan needs a waypoint or an arrival runway'
+        elif self.pilot.replace(waypoints, departure, arrival, self.telemetry):
+            self.runways = runways
+
+        self._reply_plan()  # The old plan, if the new one was refused
 
     def _report(self, now):
         if self._replies:
             kind, item = self._replies.pop(0)
             if kind == 'parameter':
                 self.port.write(link.parameter_line(item, getattr(self.config, item), self.defaults[item]))
-            elif item < len(self.route.waypoints):
-                self.port.write(link.waypoint_line(item + 1, len(self.route.waypoints), self.route.waypoints[item]))
+            elif kind == 'runway':
+                self.port.write(link.runway_line(item, self.runways[item]))
+            elif item < len(self.pilot.waypoints):
+                waypoints = self.pilot.waypoints
+                self.port.write(link.waypoint_line(item + 1, len(waypoints), waypoints[item]))
+            elif item == 0:
+                self.port.write(link.NO_WAYPOINTS)
+        elif self.pilot.message:
+            self.port.write(link.message_line(self.pilot.message))
+            self.pilot.message = None
         elif self._recent('$EXINJ', now) and time.ticks_diff(now, self._last_state_at) >= self.config.STATE_INTERVAL_MS:
             self._last_state_at = now
             self.port.write(link.state_line(self))
@@ -205,40 +221,62 @@ class App:
         return received_at is not None and time.ticks_diff(now, received_at) <= self.config.TELEMETRY_TIMEOUT_MS
 
     def _release(self):
-        self.energy.release()
-        # The simulator keeps the last values, so centre the ailerons and leave the elevator steady.
-        self.port.write(link.aileron_command(0))
-        self.port.write(link.elevator_command(self.energy.elevator))
+        """Hands the aircraft over. The simulator keeps the last values, so this sends the final ones."""
+        self.pilot.release()
+        self._send_all()
 
     def _switch_hold(self, now):
-        if self.energy.engaged:
+        if self.pilot.on:
             self._release()
         elif self._can_hold(now):
-            t = self.telemetry
-            height = self.route.height()
-            self.energy.engage(
-                t.speed_kt,
-                t.altitude_m,
-                self.config.TARGET_SPEED_KT,
-                self.config.TARGET_ALTITUDE_M if height is None else height,
-            )
-            self.route.begin(decimal_degrees(t.lat), decimal_degrees(t.lon))
-            self.bank = 0.0
+            if not self._recent('$EXAIR', now):
+                self.telemetry.airspeed_kt = self.telemetry.height_m = None
+            self.pilot.engage(self.telemetry)
+
+    def _write(self, number, value):
+        self.port.write(link.command(number, value))
 
     def _send(self, now):
-        if not self.energy.engaged:
+        if not self.pilot.on:
             return
 
         if time.ticks_diff(now, self._last_throttle_at) >= self.config.THROTTLE_INTERVAL_MS:
             self._last_throttle_at = now
-            for engine in range(len(link.CMD_THROTTLE)):  # Together, or uneven thrust turns the aircraft.
-                self.port.write(link.throttle_command(engine, self.energy.throttle))
+            self._send_slow()
 
         if time.ticks_diff(now, self._last_aileron_at) >= self.config.AILERON_INTERVAL_MS:
             self._last_aileron_at = now
-            aileron = self.config.AILERON_PER_BANK_ERROR * (self.bank - self.telemetry.roll)
-            self.port.write(link.aileron_command(limit(aileron, self.config.MAX_AILERON)))
+            self._send_aileron()
 
         if time.ticks_diff(now, self._last_elevator_at) >= self.config.ELEVATOR_INTERVAL_MS:
             self._last_elevator_at = now
-            self.port.write(link.elevator_command(self.energy.elevator))
+            self._write(link.CMD_ELEVATOR, self.energy.elevator)
+
+        if time.ticks_diff(now, self._last_rudder_at) >= self.config.RUDDER_INTERVAL_MS:
+            self._last_rudder_at = now
+            self._write(link.CMD_RUDDER, self.pilot.rudder)
+
+    def _send_all(self):
+        self._send_slow()
+        self._send_aileron()
+        self._write(link.CMD_ELEVATOR, self.energy.elevator)
+        self._write(link.CMD_RUDDER, self.pilot.rudder)
+
+    def _send_slow(self):
+        """Throttle, gear, flaps and brakes."""
+        for engine in link.CMD_THROTTLE:  # Together, or uneven thrust turns the aircraft.
+            self._write(engine, self.energy.throttle)
+
+        pilot = self.pilot
+        for number, value in ((link.CMD_GEAR, pilot.gear), (link.CMD_FLAPS, pilot.flaps), (link.CMD_BRAKES, pilot.brakes)):
+            if value is not None:
+                self._write(number, value)
+
+    def _send_aileron(self):
+        aileron = 0
+        if self.pilot.on:
+            c, t = self.config, self.telemetry
+            reach = control_reach(t.airspeed_kt, c.CONTROL_SPEED_KT)
+            aileron = self.pilot.roll_trim + reach * c.AILERON_PER_BANK_ERROR * (self.pilot.bank - t.roll)
+            aileron = limit(aileron, min(1, c.MAX_AILERON * reach))
+        self._write(link.CMD_AILERON, aileron)

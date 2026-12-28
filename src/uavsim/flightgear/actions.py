@@ -87,6 +87,33 @@ def start(
     return [(f'{JSBSIM}/ic/{name}', value) for name, value in values.items()] + [(f'{JSBSIM}/simulation/reset', 1)]
 
 
+def stand(latitude: float, longitude: float, altitude_m: float, heading_deg: float) -> list[tuple[str, object]]:
+    """Puts the aircraft down with the brakes on and the wheels out, ready for a take-off."""
+    controls = [
+        ('/controls/gear/gear-down', True),
+        ('/controls/gear/brake-parking', True),
+        ('/controls/engines/engine[0]/throttle', 0),
+        ('/controls/engines/engine[1]/throttle', 0),
+        ('/controls/flight/aileron', 0),
+        ('/controls/flight/elevator', 0),
+        ('/controls/flight/rudder', 0),
+    ]
+
+    return controls + start(latitude, longitude, altitude_m, heading_deg, 0)
+
+
+def run_engines(telemetry: dict) -> list[tuple[str, object]]:
+    """Starts every engine that the aircraft has and that is not running."""
+    names = 'engine-running', 'engine-2-running'
+
+    return [
+        item
+        for index, name in enumerate(names)
+        if telemetry.get(name) is False
+        for item in engine(index, running=True, telemetry=telemetry)
+    ]
+
+
 def properties(action: dict, telemetry: dict) -> list[tuple[str, object]] | None:
     """Returns None for an action that is not for the simulator. Raises ValueError when it can't be done."""
     match action:

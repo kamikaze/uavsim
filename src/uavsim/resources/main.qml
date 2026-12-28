@@ -16,9 +16,25 @@ ApplicationWindow {
     readonly property bool paused: flight["paused"] === true
     readonly property var board: backend.board
 
-    // The route on the map while it is being changed. null shows the route of the board.
+    // The flight plan while it is being changed. null shows the plan of the board.
     property var draft: null
-    readonly property var shownRoute: draft ?? backend.route
+    readonly property var shownPlan: draft
+        ?? ({departure: backend.departure, waypoints: backend.route, arrival: backend.arrival})
+    readonly property var shownRoute: shownPlan.waypoints
+    // An empty runway means that there is none.
+    readonly property bool hasDeparture: shownPlan.departure.name !== undefined
+    readonly property bool hasArrival: shownPlan.arrival.name !== undefined
+    readonly property var phases: ({
+        "OFF": "Off, hold USR for 1 s to switch on",
+        "TAKEOFF": "Take-off",
+        "CLIMB": "Climbing out",
+        "ROUTE": "On the route",
+        "APPROACH": "Approach",
+        "FLARE": "Touching down",
+        "ROLLOUT": "Braking",
+        "LANDED": "Landed",
+        "GO ROUND": "Going around"
+    })
 
     function value(name, decimals, factor = 1) {
         const number = flight[name]
@@ -34,12 +50,45 @@ ApplicationWindow {
         messageTimer.restart()
     }
 
+    function changePlan(changes) {
+        draft = Object.assign({}, shownPlan, changes)
+    }
+
     function addWaypoint(position) {
-        draft = shownRoute.concat([{latitude: position.latitude, longitude: position.longitude, height_m: null}])
+        changePlan({waypoints: shownRoute.concat(
+            [{latitude: position.latitude, longitude: position.longitude, height_m: null}])})
     }
 
     function changeWaypoint(index, changes) {
-        draft = shownRoute.map((point, i) => i === index ? Object.assign({}, point, changes) : point)
+        changePlan({waypoints: shownRoute.map((point, i) => i === index ? Object.assign({}, point, changes) : point)})
+    }
+
+    function runwayStart(runway) {
+        return QtPositioning.coordinate(runway.latitude, runway.longitude)
+    }
+
+    function runwayEnd(runway) {
+        return QtPositioning.coordinate(runway.end_latitude, runway.end_longitude)
+    }
+
+    // From the runway to the waypoints and to the start of the last straight line to the landing runway
+    function planPath() {
+        const path = shownRoute.map(point => QtPositioning.coordinate(point.latitude, point.longitude))
+        if (hasDeparture)
+            path.unshift(runwayStart(shownPlan.departure), runwayEnd(shownPlan.departure))
+        if (hasArrival) {
+            const start = runwayStart(shownPlan.arrival)
+            const course = start.azimuthTo(runwayEnd(shownPlan.arrival))
+            path.push(start.atDistanceAndAzimuth(approachLength(), course + 180), start)
+        }
+        return path
+    }
+
+    // Like Pilot._way_in in firmware/board/pilot.py. Without a board it uses the usual values.
+    function approachLength() {
+        const setting = (name, usual) => backend.parameters.find(p => p.name === name)?.value ?? usual
+        return setting("APPROACH_HEIGHT_M", 600) / Math.tan(setting("GLIDE_SLOPE", 3) * Math.PI / 180)
+            + setting("APPROACH_LEVEL_M", 6000)
     }
 
     title: "UAVSim"
@@ -138,7 +187,19 @@ ApplicationWindow {
             MapPolyline {
                 line.width: 3
                 line.color: appWin.draft ? "#f28c28" : "#2468d8"
-                path: appWin.shownRoute.map(point => QtPositioning.coordinate(point.latitude, point.longitude))
+                path: appWin.planPath()
+            }
+
+            Repeater {
+                model: [appWin.shownPlan.departure, appWin.shownPlan.arrival].filter(runway => runway.name !== undefined)
+
+                MapPolyline {
+                    required property var modelData
+
+                    line.width: 7
+                    line.color: "#303030"
+                    path: [appWin.runwayStart(modelData), appWin.runwayEnd(modelData)]
+                }
             }
 
             MapItemView {
@@ -337,11 +398,11 @@ ApplicationWindow {
                     color: backend.board_status === "Connected" ? "#20803c" : "#c02020"
                     text: backend.board_status
                 }
-                Label { text: "Holds" }
+                Label { text: "Autopilot" }
                 Label {
                     font.bold: true
                     text: appWin.board.hold === undefined ? "–" : appWin.board.low_speed ? "On, too slow"
-                        : appWin.board.hold ? "On" : "Off, hold USR for 1 s to switch on"
+                        : appWin.phases[appWin.board.phase] ?? appWin.board.phase
                 }
             }
 
@@ -352,7 +413,7 @@ ApplicationWindow {
                 TabButton { text: "Monitor" }
                 TabButton { text: "Experiment" }
                 TabButton { text: "Board" }
-                TabButton { text: "Route" }
+                TabButton { text: "Flight plan" }
             }
 
             StackLayout {
@@ -660,7 +721,7 @@ ApplicationWindow {
                                 ToolTip.visible: hovered
                                 ToolTip.delay: 500
                                 ToolTip.text: "From " + parameterRow.modelData.lowest + " to " + parameterRow.modelData.highest
-                                    + ", normally " + (parameterRow.modelData.default ?? "the value when the holds are switched on")
+                                    + ", normally " + (parameterRow.modelData.default ?? "the value when the autopilot is switched on")
                             }
                         }
                     }
@@ -672,13 +733,52 @@ ApplicationWindow {
                     }
                 }
 
-                // Route
+                // Flight plan
                 ColumnLayout {
+                    component RunwayRow: RowLayout {
+                        id: runwayRow
+
+                        required property string kind  // "departure" or "arrival"
+                        required property string title
+                        readonly property var runway: appWin.shownPlan[kind]
+                        readonly property bool chosen: runway.name !== undefined
+
+                        Layout.fillWidth: true
+
+                        Label { text: runwayRow.title }
+                        Label {
+                            Layout.fillWidth: true
+                            font.bold: true
+                            text: runwayRow.chosen ? runwayRow.runway.name : "none"
+                        }
+                        Button {
+                            text: "Choose"
+                            onClicked: runwayDialog.choose(runwayRow.kind)
+                        }
+                        ToolButton {
+                            text: "✕"
+                            enabled: runwayRow.chosen
+                            onClicked: appWin.changePlan({[runwayRow.kind]: {}})
+                        }
+                    }
+
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        text: appWin.draft ? "Not sent yet. The board still flies the old route."
+                        text: appWin.draft ? "Not sent yet. The board still flies the old plan."
                             : "Right-click the map to add a waypoint. An empty height keeps the height before it."
+                    }
+
+                    RunwayRow {
+                        kind: "departure"
+                        title: "Take-off from"
+                    }
+                    Button {
+                        objectName: "placeOnRunway"
+                        Layout.fillWidth: true
+                        text: "Put the aircraft on this runway"
+                        enabled: backend.simulator_connected && appWin.hasDeparture
+                        onClicked: backend.place_on_runway(appWin.shownPlan.departure)
                     }
 
                     ListView {
@@ -715,17 +815,25 @@ ApplicationWindow {
                             Label { text: "m" }
                             ToolButton {
                                 text: "✕"
-                                onClicked: appWin.draft = appWin.shownRoute.filter((_, i) => i !== waypointRow.index)
+                                onClicked: appWin.changePlan({
+                                    waypoints: appWin.shownRoute.filter((_, i) => i !== waypointRow.index)
+                                })
                             }
                         }
+                    }
+
+                    RunwayRow {
+                        kind: "arrival"
+                        title: "Landing on"
                     }
 
                     RowLayout {
                         Button {
                             text: "Send to board"
-                            enabled: appWin.draft !== null && appWin.draft.length > 0 && backend.parameters.length > 0
+                            enabled: appWin.draft !== null && backend.parameters.length > 0
+                                && (appWin.shownRoute.length > 0 || appWin.hasArrival)
                             onClicked: {
-                                backend.send_route(appWin.draft)
+                                backend.send_plan(appWin.draft.waypoints, appWin.draft.departure, appWin.draft.arrival)
                                 appWin.draft = null
                             }
                         }
@@ -734,6 +842,88 @@ ApplicationWindow {
                             enabled: appWin.draft !== null
                             onClicked: appWin.draft = null
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: runwayDialog
+
+        property string kind: "departure"
+        property var airport: null
+
+        function choose(newKind) {
+            kind = newKind
+            airport = null
+            airportField.text = ""
+            open()
+            airportField.forceActiveFocus()
+        }
+
+        objectName: "runwayDialog"
+        title: kind === "departure" ? "Runway for the take-off" : "Runway for the landing"
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        height: 460
+        standardButtons: Dialog.Cancel
+
+        ColumnLayout {
+            anchors.fill: parent
+
+            TextField {
+                id: airportField
+                Layout.fillWidth: true
+                placeholderText: "Airport code or name, for example EVRA"
+                selectByMouse: true
+                onTextEdited: runwayDialog.airport = null
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: runwayDialog.airport
+                    ? runwayDialog.airport.name + ". The number is the direction, 18 means 180°."
+                    : airportField.text.trim().length < 2 ? "Type at least two letters."
+                    : airportList.count ? "Choose an airport." : "No airport found."
+            }
+            ListView {
+                id: airportList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                visible: runwayDialog.airport === null
+                model: backend.find_airports(airportField.text)
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: ItemDelegate {
+                    required property var modelData
+
+                    width: ListView.view.width
+                    text: modelData.ident + "  " + modelData.name
+                    onClicked: runwayDialog.airport = modelData
+                }
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                visible: runwayDialog.airport !== null
+                model: runwayDialog.airport ? backend.runways(runwayDialog.airport.ident) : []
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: ItemDelegate {
+                    required property var modelData
+
+                    width: ListView.view.width
+                    text: modelData.text
+                    onClicked: {
+                        const kind = runwayDialog.kind
+                        const runway = backend.runway(runwayDialog.airport.ident, modelData.name, kind === "arrival")
+                        appWin.changePlan({[kind]: runway})
+                        map.center = appWin.runwayStart(runway)
+                        runwayDialog.close()
                     }
                 }
             }

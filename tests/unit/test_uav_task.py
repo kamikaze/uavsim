@@ -24,6 +24,7 @@ TELEMETRY = {
     'groundspeed-kt': 251.7,
     'airspeed-kt': 230.25,
     'track-deg': 275.0,
+    'altitude-agl-ft': 50.0,
 }
 KP = {'action': 'parameter', 'name': 'KP', 'value': 0.25}
 
@@ -128,7 +129,7 @@ async def test_sends_telemetry_and_settings_to_a_board_plugged_in_later(bus, por
     async with asyncio.timeout(2):
         await board.wait_for(b'$GPGGA,')
         await board.wait_for(b'$GPRMC,')
-        await board.wait_for(b'$EXAIR,230.25*')
+        await board.wait_for(b'$EXAIR,230.25,15.24*')
         await board.wait_for(b'$EXINJ,271.500,-3.250,4.500,271.500,NA*')
         await board.wait_for(b'$EXSET,KP,0.25*')
     await stop(task)
@@ -184,7 +185,7 @@ async def test_asks_for_the_settings_until_the_board_answers(bus, board, monkeyp
         await board.wait_for(b'$EXGET*')
 
     board.send(b'$EXPAR,KP,damaged*00\r\n')
-    for body in ('EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01'):
+    for body in ('EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01,ROUTE'):
         board.send(f'{add_checksum(body)}\r\n'.encode())
 
     assert await asyncio.wait_for(reports.get(), 2) == Parameter('KP', 0.05, 0, 1, optional=False, default=0.05)

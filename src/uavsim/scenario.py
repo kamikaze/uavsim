@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 SUFFIX = '.json'
 
 
-def start_actions(telemetry: dict, parameters: dict, waypoints: list, *, gps_lost: bool, delay: float) -> list[dict]:
+def start_actions(telemetry: dict, parameters: dict, plan: dict, *, gps_lost: bool, delay: float) -> list[dict]:
     """The actions that bring back the present situation. Raises KeyError when flight data is missing."""
     actions = [
         {'action': 'gps', 'lost': gps_lost},
@@ -26,8 +26,8 @@ def start_actions(telemetry: dict, parameters: dict, waypoints: list, *, gps_los
     ]
     actions += [{'action': 'parameter', 'name': name, 'value': value} for name, value in parameters.items()]
 
-    if waypoints:
-        actions.append({'action': 'route', 'waypoints': waypoints})
+    if plan:
+        actions.append(plan)
 
     actions.append(
         {

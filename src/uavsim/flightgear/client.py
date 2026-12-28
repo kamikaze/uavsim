@@ -19,17 +19,25 @@ AP_CMD_ENGINE1_THROTTLE = 2
 AP_CMD_AILERON = 3
 AP_CMD_ELEVATOR = 4
 AP_CMD_RUDDER = 5
+AP_CMD_GEAR = 6
+AP_CMD_FLAPS = 7
+AP_CMD_BRAKES = 8
 
-# Command id: (FlightGear property, lowest value, highest value). See docs/board-commands.md.
+# Command id: (FlightGear properties, lowest value, highest value). See docs/board-commands.md.
 FG_COMMANDS = {
-    AP_CMD_ENGINE0_THROTTLE: ('/controls/engines/engine[0]/throttle', 0.0, 1.0),
-    AP_CMD_ENGINE1_THROTTLE: ('/controls/engines/engine[1]/throttle', 0.0, 1.0),
-    AP_CMD_AILERON: ('/controls/flight/aileron', -1.0, 1.0),
-    AP_CMD_ELEVATOR: ('/controls/flight/elevator', -1.0, 1.0),
-    AP_CMD_RUDDER: ('/controls/flight/rudder', -1.0, 1.0),
+    AP_CMD_ENGINE0_THROTTLE: (('/controls/engines/engine[0]/throttle',), 0.0, 1.0),
+    AP_CMD_ENGINE1_THROTTLE: (('/controls/engines/engine[1]/throttle',), 0.0, 1.0),
+    AP_CMD_AILERON: (('/controls/flight/aileron',), -1.0, 1.0),
+    AP_CMD_ELEVATOR: (('/controls/flight/elevator',), -1.0, 1.0),
+    AP_CMD_RUDDER: (('/controls/flight/rudder',), -1.0, 1.0),
+    AP_CMD_GEAR: (('/controls/gear/gear-down',), 0.0, 1.0),
+    AP_CMD_FLAPS: (('/controls/flight/flaps',), 0.0, 1.0),
+    AP_CMD_BRAKES: (('/controls/gear/brake-left', '/controls/gear/brake-right'), 0.0, 1.0),
 }
 
 CLOCK = '/sim/time/elapsed-sec'
+# On as long as the brakes are fully on, and off otherwise, or the aircraft could not take off.
+PARKING_BRAKE = '/controls/gear/brake-parking'
 # FlightGear property: name in the telemetry and in flight recordings. Add a line here to record another value.
 SIGNALS = {
     '/position/latitude-deg': 'latitude-deg',
@@ -51,6 +59,9 @@ SIGNALS = {
     '/controls/flight/aileron': 'aileron',
     '/controls/flight/elevator': 'elevator',
     '/controls/flight/rudder': 'rudder',
+    '/controls/flight/flaps': 'flaps',
+    '/controls/gear/gear-down': 'gear-down',
+    '/controls/gear/brake-left': 'brake',
     '/engines/engine[0]/running': 'engine-running',
     '/engines/engine[1]/running': 'engine-2-running',
     '/environment/wind-from-heading-deg': 'wind-from-heading-deg',
@@ -58,6 +69,7 @@ SIGNALS = {
     '/environment/turbulence/magnitude-norm': 'turbulence-norm',
     '/sim/frame-rate': 'frame-rate',
     '/sim/freeze/master': 'paused',
+    '/sim/sceneryloaded': 'scenery-loaded',
     CLOCK: 'elapsed-sec',  # Last, because it completes a set.
 }
 REQUEST = ''.join(f'get {name}\r\n' for name in SIGNALS).encode()
@@ -69,14 +81,14 @@ MAX_PENDING = 2
 
 
 def parse_command(line):
-    """Splits a board command such as '3,0.250' into its id, FlightGear property and value.
+    """Splits a board command such as '3,0.250' into its id, FlightGear properties and value.
 
     A value outside the control's range is limited to it. Raises ValueError for a damaged or unknown command.
     """
     try:
         cmd_id, data = line.split(',')
         cmd_id = int(cmd_id)
-        name, lowest, highest = FG_COMMANDS[cmd_id]
+        names, lowest, highest = FG_COMMANDS[cmd_id]
         data = data.strip()
         value = float(data)
     except (KeyError, ValueError) as e:
@@ -90,7 +102,7 @@ def parse_command(line):
     if not lowest <= value <= highest:
         data = str(min(highest, max(lowest, value)))
 
-    return cmd_id, name, data
+    return cmd_id, names, data
 
 
 def parse_property(line: str) -> tuple[str, float | bool | str] | None:
@@ -134,11 +146,18 @@ class TelnetClient:
             self._writer.write(f'set {name} {text}\r\n'.encode('ascii'))
 
     def send_command(self, line: str) -> None:
-        cmd_id, name, data = parse_command(line)
+        cmd_id, names, data = parse_command(line)
 
         if self._last_commands.get(cmd_id) != data:
             self._last_commands[cmd_id] = data
-            self.set_properties([(name, data)])
+            self.set_properties((name, data) for name in names)
+
+            if cmd_id == AP_CMD_BRAKES:
+                self.set_properties([(PARKING_BRAKE, float(data) == 1)])
+
+    def forget_commands(self) -> None:
+        """Sends the next commands even if they repeat the last ones. Call it when something else moved the controls."""
+        self._last_commands.clear()
 
     def request_telemetry(self) -> None:
         """Asks for a set of values, unless FlightGear is still busy with earlier requests."""

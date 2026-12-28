@@ -1,8 +1,10 @@
+from dataclasses import asdict, astuple
+
 import pytest
 
 from uavsim import backend as backend_module
 from uavsim import scenario
-from uavsim.board import Parameter, RoutePoint, Waypoint
+from uavsim.board import Message, Parameter, PlannedRunway, RoutePoint, Runway, Waypoint
 from uavsim.bus import TopicBus
 
 FLIGHT = {
@@ -16,6 +18,7 @@ FLIGHT = {
     'wind-speed-kt': 10.0,
     'turbulence-norm': 0.0,
 }
+EVLA = Runway('EVLA 07', 56.514486, 21.081756, 5, 56.520561, 21.112364, 5)
 KP = Parameter('KP', 0.05, 0, 1, optional=False, default=0.05)
 SPEED = Parameter('TARGET_SPEED_KT', 500, 30, 1000, optional=True, default=500)
 
@@ -117,3 +120,49 @@ def test_damaged_or_missing_scenario_only_shows_a_message(backend, actions, tmp_
 def test_scenario_name_cannot_leave_the_directory(tmp_path):
     with pytest.raises(ValueError, match='name'):
         scenario.save(tmp_path, '../x', [])
+
+
+def test_flight_plan_of_the_board_is_shown(backend):
+    backend.add_report(PlannedRunway('D', EVLA))
+    backend.add_report(PlannedRunway('A', None))
+    backend.add_report(RoutePoint(0, 0, None))
+
+    assert backend.departure == asdict(EVLA)
+    assert backend.arrival == {}
+    assert backend.route == []
+
+
+def test_plan_is_checked_before_it_is_sent(backend, actions):
+    messages = []
+    backend.message.connect(messages.append)
+    point = {'latitude': 57, 'longitude': 22, 'height_m': None}
+
+    backend.send_plan([], asdict(EVLA), {})
+    backend.send_plan([point] * 51, {}, {})
+    assert len(messages) == 2
+    assert actions() == []
+
+    backend.send_plan([point], asdict(EVLA), {})
+    assert actions() == [
+        {'action': 'route', 'waypoints': [[57, 22, None]], 'departure': list(astuple(EVLA)), 'arrival': None}
+    ]
+
+
+def test_runway_is_chosen_by_airport_and_name(backend, actions):
+    airport = backend.find_airports('evla')[0]
+    assert airport['ident'] == 'EVLA'
+
+    name = backend.runways('EVLA')[0]['name']
+    backend.place_on_runway(backend.runway('EVLA', name, False))  # noqa: FBT003
+
+    (action,) = actions()
+    assert action['action'] == 'runway'
+    assert action['latitude'] == pytest.approx(56.5175, abs=0.02)
+
+
+def test_message_of_the_board_is_shown(backend):
+    messages = []
+    backend.message.connect(messages.append)
+    backend.add_report(Message('Take-off stopped'))
+
+    assert messages == ['Take-off stopped']

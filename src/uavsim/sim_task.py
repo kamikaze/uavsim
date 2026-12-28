@@ -4,6 +4,7 @@ import logging
 from uavsim.bus import bus
 from uavsim.flightgear import actions
 from uavsim.flightgear.client import TelnetClient
+from uavsim.nmea import FEET_TO_METRES
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +12,11 @@ CONNECT_RETRY_DELAY = 5
 TELEMETRY_INTERVAL = 0.05
 # FlightGear answers nothing while it loads scenery. After this long it is more likely gone.
 ANSWER_TIMEOUT = 10
+# For putting the aircraft on a runway
+ABOVE_RUNWAY_M = 100
+SCENERY_INTERVAL = 1.5
+SCENERY_TIMEOUT = 60
+DROP_M = 2  # Aircraft have their centre at different heights above the wheels.
 
 
 async def _forward_uav_cmd(client: TelnetClient, queue: asyncio.Queue) -> None:
@@ -23,9 +29,38 @@ async def _forward_uav_cmd(client: TelnetClient, queue: asyncio.Queue) -> None:
             logger.debug('%s', e)
 
 
+async def _place_on_runway(client: TelnetClient, action: dict, latest: dict) -> None:
+    """Puts the aircraft on a runway anywhere in the world.
+
+    FlightGear knows the height of the ground only after it has loaded the scenery there. So the aircraft waits
+    above the runway first.
+    """
+    place = action['latitude'], action['longitude']
+    client.set_properties(actions.stand(*place, action['elevation_m'] + ABOVE_RUNWAY_M, action['heading_deg']))
+    started_at = asyncio.get_running_loop().time()
+    ground = seen = None
+
+    while seen != ground or ground is None or not latest.get('scenery-loaded'):
+        if asyncio.get_running_loop().time() - started_at > SCENERY_TIMEOUT:
+            logger.warning('FlightGear has not loaded the scenery of the runway')
+            return
+
+        await asyncio.sleep(SCENERY_INTERVAL)
+        seen, ground = ground, round((latest['altitude-ft'] - latest['altitude-agl-ft']) * FEET_TO_METRES)
+
+    exact = (latest['altitude-ft'] - latest['altitude-agl-ft']) * FEET_TO_METRES
+    client.set_properties(actions.stand(*place, exact + DROP_M, action['heading_deg']))
+    client.set_properties(actions.run_engines(latest))
+    client.forget_commands()
+
+
 async def _forward_actions(client: TelnetClient, queue: asyncio.Queue, latest: dict) -> None:
     while True:
         action = await queue.get()
+
+        if action['action'] == 'runway':
+            await _place_on_runway(client, action, latest)
+            continue
 
         try:
             properties = actions.properties(action, latest)
@@ -35,6 +70,7 @@ async def _forward_actions(client: TelnetClient, queue: asyncio.Queue, latest: d
 
         if properties:
             client.set_properties(properties)
+            client.forget_commands()
 
 
 async def _request_telemetry(client: TelnetClient) -> None:

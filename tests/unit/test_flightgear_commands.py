@@ -70,7 +70,7 @@ def test_value_outside_the_range_is_limited(client, flightgear, command, expecte
     assert flightgear.received == [expected]
 
 
-@pytest.mark.parametrize('command', ['', '3', '3,', '3,nan', '3,inf', '3,left', '3,0.1,0.2', 'x,0.1', '0,0.1', '6,0.1'])
+@pytest.mark.parametrize('command', ['', '3', '3,', '3,nan', '3,inf', '3,left', '3,0.1,0.2', 'x,0.1', '0,0.1', '9,0.1'])
 def test_damaged_command_raises_and_sends_nothing(client, flightgear, command):
     with pytest.raises(ValueError, match='command'):
         client.send_command(command)
@@ -88,3 +88,40 @@ def test_repeated_value_is_sent_once_per_control(client, flightgear):
         b'set /controls/flight/elevator 0.1\r\n',
         b'set /controls/flight/aileron 0.2\r\n',
     ]
+
+
+@pytest.mark.parametrize(
+    ('command', 'expected'),
+    [
+        ('6,0.000', {'/controls/gear/gear-down 0.000'}),
+        ('7,0.500', {'/controls/flight/flaps 0.500'}),
+        (
+            '8,0.700',
+            {
+                '/controls/gear/brake-left 0.700',
+                '/controls/gear/brake-right 0.700',
+                '/controls/gear/brake-parking false',
+            },
+        ),
+        (
+            '8,1.000',
+            {
+                '/controls/gear/brake-left 1.000',
+                '/controls/gear/brake-right 1.000',
+                '/controls/gear/brake-parking true',
+            },
+        ),
+    ],
+)
+def test_gear_flaps_and_brakes(client, flightgear, command, expected):
+    client.send_command(command)
+
+    assert {line.decode().strip().removeprefix('set ') for line in flightgear.received} == expected
+
+
+def test_same_command_is_sent_again_after_something_else_moved_the_controls(client, flightgear):
+    client.send_command('3,0.1')
+    client.forget_commands()
+    client.send_command('3,0.1')
+
+    assert len(flightgear.received) == 2

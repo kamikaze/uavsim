@@ -8,6 +8,14 @@ MAX_LINE = 200
 CMD_THROTTLE = (1, 2)
 CMD_AILERON = 3
 CMD_ELEVATOR = 4
+CMD_RUDDER = 5
+CMD_GEAR = 6
+CMD_FLAPS = 7
+CMD_BRAKES = 8
+
+# In $EXRWY
+DEPARTURE = 'D'
+ARRIVAL = 'A'
 
 # The longest route that fits in memory with room to spare.
 MAX_WAYPOINTS = 50
@@ -47,6 +55,7 @@ class Telemetry:
         self.speed_kt = None  # Over the ground
         self.course = None  # Direction of movement. It differs from the heading in a crosswind.
         self.airspeed_kt = None
+        self.height_m = None  # Above the ground, not above sea level
         self.heading = None
         self.roll = None
         self.pitch = None
@@ -100,8 +109,8 @@ def parse(line, telemetry, verify_checksum=False):
     """Applies one line to telemetry.
 
     Returns the sentence name for flight data. Returns a tuple for a request from the app: ('get',),
-    ('set', name, value) or ('waypoint', number, count, (lat, lon, height)). Returns None for a line that is
-    unknown or damaged, and then leaves telemetry unchanged.
+    ('set', name, value), ('runway', kind, runway or None) or ('waypoint', number, count, (lat, lon, height)).
+    Returns None for a line that is unknown or damaged, and then leaves telemetry unchanged.
     """
     if not line.startswith(b'$'):
         return None
@@ -126,7 +135,8 @@ def parse(line, telemetry, verify_checksum=False):
             course = finite(fields[8]) if fields[8] else None  # A receiver leaves it out when it stands still.
             telemetry.speed_kt, telemetry.course, telemetry.time = speed, course, t
         elif name == '$EXAIR':
-            telemetry.airspeed_kt = finite(fields[1])
+            airspeed, height = finite(fields[1]), optional(fields[2])
+            telemetry.airspeed_kt, telemetry.height_m = airspeed, height
         elif name == '$EXINJ':
             heading, roll, pitch, yaw = [finite(f) for f in fields[1:5]]
             telemetry.heading, telemetry.roll = heading, roll
@@ -137,10 +147,24 @@ def parse(line, telemetry, verify_checksum=False):
             return 'set', fields[1], optional(fields[2])
         elif name == '$EXWPT':
             number, count = int(fields[1]), int(fields[2])
+            if number == count == 0:
+                return 'waypoint', 0, 0, None
             lat, lon, height = finite(fields[3]), finite(fields[4]), optional(fields[5])
             if not 1 <= number <= count <= MAX_WAYPOINTS or abs(lat) > 90 or abs(lon) > 180:
                 return None
             return 'waypoint', number, count, (lat, lon, height)
+        elif name == '$EXRWY':
+            kind = fields[1]
+            if kind not in (DEPARTURE, ARRIVAL):
+                return None
+            if not fields[2]:
+                return 'runway', kind, None
+            values = [finite(field) for field in fields[3:9]]
+            lat, lon, _, end_lat, end_lon, _ = values
+            same = abs(lat - end_lat) + abs(lon - end_lon) < 1e-4
+            if max(abs(lat), abs(end_lat)) > 89 or max(abs(lon), abs(end_lon)) > 180 or same:
+                return None
+            return 'runway', kind, (fields[2],) + tuple(values)
         else:
             return None
     except (ValueError, IndexError):  # UnicodeError is a ValueError
@@ -149,16 +173,8 @@ def parse(line, telemetry, verify_checksum=False):
     return name
 
 
-def throttle_command(engine, throttle):
-    return '{},{:.3f}\n'.format(CMD_THROTTLE[engine], throttle).encode()
-
-
-def aileron_command(aileron):
-    return '{},{:.3f}\n'.format(CMD_AILERON, aileron).encode()
-
-
-def elevator_command(elevator):
-    return '{},{:.3f}\n'.format(CMD_ELEVATOR, elevator).encode()
+def command(number, value):
+    return '{},{:.3f}\n'.format(number, value).encode()
 
 
 def sentence(*fields):
@@ -189,18 +205,37 @@ def waypoint_line(number, count, waypoint):
     return sentence('EXWPT', number, count, '{:.5f}'.format(lat), '{:.5f}'.format(lon), decimal(height))
 
 
+NO_WAYPOINTS = sentence('EXWPT', 0, 0, None, None, None)
+
+
+def runway_line(kind, runway):
+    if runway is None:
+        return sentence('EXRWY', kind, None, None, None, None, None, None, None)
+
+    name, lat, lon, elevation, end_lat, end_lon, end_elevation = runway
+    ends = ('{:.6f}'.format(lat), '{:.6f}'.format(lon), decimal(elevation))
+    ends += ('{:.6f}'.format(end_lat), '{:.6f}'.format(end_lon), decimal(end_elevation))
+    return sentence('EXRWY', kind, name, *ends)
+
+
+def message_line(text):
+    return sentence('EXMSG', text.replace(',', ';'))
+
+
 def state_line(app):
     """What the holds are doing, for the app. The targets are empty while the holds are off."""
-    energy, on = app.energy, app.energy.engaged
+    pilot, energy = app.pilot, app.energy
+    on, holding = pilot.on, energy.engaged
     return sentence(
         'EXSTA',
         int(on),
         int(energy.low_speed),
-        decimal(energy.target_kt) if on else None,
-        decimal(energy.target_m) if on else None,
-        '{:.1f}'.format(app.bank) if on else None,
-        app.route.index + 1,
-        len(app.route.waypoints),
+        decimal(energy.target_kt) if holding else None,
+        decimal(energy.target_m) if holding else None,
+        '{:.1f}'.format(pilot.bank) if on else None,
+        pilot.waypoint_number(),
+        len(pilot.waypoints),
         '{:.3f}'.format(energy.throttle),
         '{:.3f}'.format(energy.elevator),
+        pilot.phase,
     )

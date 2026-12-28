@@ -130,8 +130,11 @@ def _requests(action: dict) -> list[str]:
     match action:
         case {'action': 'parameter', 'name': name, 'value': value}:
             return [board.parameter_request(name, value)]
-        case {'action': 'route', 'waypoints': waypoints}:
-            return board.route_requests([board.Waypoint(*point) for point in waypoints])
+        case {'action': 'route', 'waypoints': waypoints, **runways}:
+            departure, arrival = (
+                board.Runway(*runways[kind]) if runways.get(kind) else None for kind in ('departure', 'arrival')
+            )
+            return board.plan_requests([board.Waypoint(*point) for point in waypoints], departure, arrival)
 
     return []
 

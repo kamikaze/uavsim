@@ -28,6 +28,7 @@ class FlightRecorder:
             'target-altitude-ft': None if state.target_altitude_m is None else state.target_altitude_m / 0.3048,
             'target-roll-deg': state.target_bank_deg,
             'waypoint': state.waypoint,
+            'phase': state.phase,
         }
 
     def add(self, telemetry: dict) -> None:

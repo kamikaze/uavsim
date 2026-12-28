@@ -33,6 +33,7 @@ def telemetry(lat: float = 56.92, lon: float = 23.9711) -> dict:
         'groundspeed-kt': 251.7,
         'airspeed-kt': 230.25,
         'track-deg': 275.125,
+        'altitude-agl-ft': 50.0,
     }
 
 
@@ -87,7 +88,7 @@ def test_other_fields():
     assert decode(gpgga)[9:11] == ['30.48', 'M']
     assert decode(gprmc)[2] == 'A'
     assert decode(gprmc)[7:9] == ['251.70', '275.12']
-    assert decode(exair) == ['EXAIR', '230.25']
+    assert decode(exair) == ['EXAIR', '230.25', '15.24']
     assert decode(exinj) == ['EXINJ', '271.500', '-3.250', '4.500', '271.500', 'NA']
 
 

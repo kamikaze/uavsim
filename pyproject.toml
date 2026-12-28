@@ -58,6 +58,7 @@ exclude = ["tests"]
 [tool.setuptools.package-data]
 uavsim = [
   "resources/*.qml",
+  "resources/*.csv.gz",
   "resources/images/**",
 ]
 

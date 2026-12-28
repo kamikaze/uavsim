@@ -53,10 +53,15 @@ def gps_sentences(telemetry: dict) -> list[str]:
 
 
 def attitude_sentences(telemetry: dict) -> list[str]:
-    """Airspeed, then attitude. The board acts on a set when the attitude arrives, so that comes last."""
+    """Airspeed and height above the ground, then attitude.
+
+    The board acts on a set when the attitude arrives, so that comes last.
+    """
     heading = telemetry['heading-deg']
+    above_ground = telemetry.get('altitude-agl-ft')
+    height = '' if above_ground is None else f'{above_ground * FEET_TO_METRES:.2f}'
 
     return [
-        add_checksum(f'EXAIR,{telemetry["airspeed-kt"]:.2f}'),
+        add_checksum(f'EXAIR,{telemetry["airspeed-kt"]:.2f},{height}'),
         add_checksum(f'EXINJ,{heading:.3f},{telemetry["roll-deg"]:.3f},{telemetry["pitch-deg"]:.3f},{heading:.3f},NA'),
     ]

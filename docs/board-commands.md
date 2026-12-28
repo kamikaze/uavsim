@@ -16,7 +16,10 @@ The board controls the aircraft with short lines. Each line sets one control:
 | 2 | Throttle, second engine | 0 to 1 | More power | `/controls/engines/engine[1]/throttle` |
 | 3 | Aileron | -1 to 1 | Rolls right | `/controls/flight/aileron` |
 | 4 | Elevator | -1 to 1 | **Nose down** | `/controls/flight/elevator` |
-| 5 | Rudder | -1 to 1 | Yaws right | `/controls/flight/rudder` |
+| 5 | Rudder, and the nose wheel | -1 to 1 | Yaws right | `/controls/flight/rudder` |
+| 6 | Landing gear | 0 or 1 | Down | `/controls/gear/gear-down` |
+| 7 | Flaps | 0 to 1 | Down | `/controls/flight/flaps` |
+| 8 | Wheel brakes | 0 to 1 | Brakes more | `/controls/gear/brake-left`, `brake-right` |
 
 For example, `3,0.250` moves the ailerons a quarter of the way to the right, and `4,-0.100` raises the nose gently.
 
@@ -24,6 +27,8 @@ For example, `3,0.250` moves the ailerons a quarter of the way to the right, and
 - A value outside the range is limited to the nearest end of it.
 - A line with an unknown id, or with a value that is not a finite number, is skipped.
 - A control keeps its last value until a new one arrives. Send 0 to centre a surface when a hold is switched off.
+- Full brakes also set the parking brake, and less than that releases it.
+- The board leaves gear, flaps and brakes alone until its first take-off or landing.
 - A value equal to the last one sent for that control is not sent to FlightGear again.
 
 ## Sentences
@@ -36,24 +41,30 @@ Flight data, from the app to the board, 20 times per second:
 | Sentence | Fields |
 | --- | --- |
 | `GPGGA`, `GPRMC` | Position, height above sea level, time, speed over the ground and course, as from a GPS receiver |
-| `EXAIR` | Airspeed in knots |
+| `EXAIR` | Airspeed in knots, height above the ground in metres. The height may be empty |
 | `EXINJ` | Heading, roll, pitch, yaw in degrees, `NA`. The board acts on a set when this last sentence arrives |
 
 Requests from the app:
 
 | Sentence | Fields | Answer |
 | --- | --- | --- |
-| `EXGET` | None | One `EXPAR` for each setting and one `EXWPT` for each waypoint |
+| `EXGET` | None | One `EXPAR` for each setting, two `EXRWY`, and one `EXWPT` for each waypoint |
 | `EXSET` | Name, value | `EXPAR` with the value that now applies, which is the old one if the board refused the new one |
-| `EXWPT` | Number from 1, count, latitude, longitude, height in metres | The whole new route as `EXWPT` lines, once every waypoint has arrived in order |
+| `EXRWY` | `D` for the departure or `A` for the arrival runway, name, latitude, longitude and elevation in metres of its start, the same of its end. All fields after the letter are empty when there is no runway | None, it waits for the waypoints |
+| `EXWPT` | Number from 1, count, latitude, longitude, height in metres. `EXWPT,0,0,,,` for a plan without waypoints | The plan that now applies as `EXRWY` and `EXWPT` lines, once every waypoint has arrived in order |
 
 Reports from the board:
 
 | Sentence | Fields |
 | --- | --- |
-| `EXSTA` | Holds on (0 or 1), too slow (0 or 1), target speed in knots, target height in metres, target bank in degrees, next waypoint, number of waypoints, throttle, elevator. Twice per second while flight data arrives |
+| `EXSTA` | Autopilot on (0 or 1), too slow (0 or 1), target speed in knots, target height in metres, target bank in degrees, next waypoint, number of waypoints, throttle, elevator, phase of the flight. Twice per second while flight data arrives |
 | `EXPAR` | Name, value, lowest, highest, whether it may be empty (0 or 1), value in `config.py` |
-| `EXWPT` | As above |
+| `EXRWY`, `EXWPT` | As above |
+| `EXMSG` | A message for the user, for example why the board does not take off |
+
+The phases are `OFF`, `TAKEOFF`, `CLIMB`, `ROUTE`, `APPROACH`, `FLARE`, `ROLLOUT`, `LANDED` and `GO ROUND`. The next waypoint is
+one more than the number of waypoints when the aircraft flies to the arrival runway. A runway that is not sent with the
+waypoints stays as it was.
 
 The app writes and reads these in `src/uavsim/nmea.py` and `src/uavsim/board.py`, the board in `firmware/board/link.py`. The
 settings and their limits are in `firmware/board/parameters.py`.

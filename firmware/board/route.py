@@ -3,8 +3,7 @@
 from math import asin, cos, radians, sin, sqrt, tan
 
 from control import GRAVITY, MS_PER_KNOT, bearing, turn
-
-EARTH_RADIUS_M = 6371000
+from runway import EARTH_RADIUS_M
 
 # Turns sharper than this start no earlier than a turn of this many degrees.
 SHARPEST_LEAD = 90
@@ -50,7 +49,7 @@ class Route:
 
     def height(self):
         """The height to fly now: the last one given so far, or None."""
-        for i in range(self.index, -1, -1):
+        for i in range(min(self.index, len(self.waypoints) - 1), -1, -1):
             if self.waypoints[i][2] is not None:
                 return self.waypoints[i][2]
 

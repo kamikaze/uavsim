@@ -81,7 +81,7 @@ async def test_records_a_flight_from_the_first_sample(tmp_path, monkeypatch):
 
     assert latest_recording(tmp_path) is None
 
-    bus.publish('board.report', BoardState(True, False, 500, 3048, None, 1, 3, 0.5, 0))  # noqa: FBT003
+    bus.publish('board.report', BoardState(True, False, 500, 3048, None, 1, 3, 0.5, 0, 'ROUTE'))  # noqa: FBT003
     await asyncio.sleep(0.01)
     bus.publish('sim.telemetry', SAMPLE)
     await asyncio.sleep(0.01)

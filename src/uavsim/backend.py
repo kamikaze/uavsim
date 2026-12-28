@@ -1,18 +1,38 @@
 """What the window shows and does. The window itself is in resources/main.qml."""
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, astuple
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from uavsim import scenario
-from uavsim.board import MAX_WAYPOINTS, BoardState, Parameter, RoutePoint
+from uavsim import airports, scenario
+from uavsim.board import (
+    ARRIVAL,
+    DEPARTURE,
+    MAX_WAYPOINTS,
+    BoardState,
+    Message,
+    Parameter,
+    PlannedRunway,
+    Report,
+    RoutePoint,
+    Runway,
+)
 from uavsim.bus import bus
 from uavsim.storage import scenarios_dir
 
 # The board reports twice per second while it receives flight data.
 BOARD_SILENT_AFTER = 3
+
+
+def _plan_action(waypoints: list[dict], departure: dict, arrival: dict) -> dict:
+    return {
+        'action': 'route',
+        'waypoints': [[point['latitude'], point['longitude'], point.get('height_m')] for point in waypoints],
+        'departure': list(astuple(Runway(**departure))) if departure else None,
+        'arrival': list(astuple(Runway(**arrival))) if arrival else None,
+    }
 
 
 # PySide6 crashes when a slot's name differs from the name of its method, so QML uses the Python names.
@@ -37,6 +57,7 @@ class Backend(QObject):
         self._parameters: dict[str, Parameter] = {}
         self._new_route = []
         self._route = []
+        self._runways: dict[str, Runway | None] = {}
         self._gps_lost = False
         self._delay = 0.0
         self._recorder: scenario.ScenarioRecorder | None = None
@@ -71,6 +92,17 @@ class Backend(QObject):
     def _get_route(self) -> list:
         return [asdict(waypoint) for waypoint in self._route]
 
+    def _get_departure(self) -> dict:
+        return self._get_runway(DEPARTURE)
+
+    def _get_arrival(self) -> dict:
+        return self._get_runway(ARRIVAL)
+
+    def _get_runway(self, kind: str) -> dict:
+        """An empty one when there is none, because QML has no null for a map."""
+        runway = self._runways.get(kind)
+        return {} if runway is None else asdict(runway)
+
     def _get_scenarios(self) -> list:
         return scenario.names(self._directory)
 
@@ -92,6 +124,8 @@ class Backend(QObject):
     board_status = Property(str, _get_board_status, notify=board_changed)
     parameters = Property('QVariantList', _get_parameters, notify=parameters_changed)
     route = Property('QVariantList', _get_route, notify=route_changed)
+    departure = Property('QVariantMap', _get_departure, notify=route_changed)
+    arrival = Property('QVariantMap', _get_arrival, notify=route_changed)
     scenarios = Property('QVariantList', _get_scenarios, notify=scenarios_changed)
     recording = Property(bool, _get_recording, notify=scenarios_changed)
     playing = Property(bool, _get_playing, notify=scenarios_changed)
@@ -121,13 +155,14 @@ class Backend(QObject):
             # Another board, or the same one after a reset, can have other values.
             self._parameters = {}
             self._route = []
+            self._runways = {}
             self._board_state = {}
             self.parameters_changed.emit()
             self.route_changed.emit()
 
         self.board_changed.emit()
 
-    def add_report(self, report: BoardState | Parameter | RoutePoint) -> None:
+    def add_report(self, report: Report) -> None:
         self._heard_at = time.monotonic()
 
         match report:
@@ -138,14 +173,20 @@ class Backend(QObject):
                 self.parameters_changed.emit()
             case RoutePoint():
                 self._add_route_point(report)
+            case PlannedRunway():
+                self._runways[report.kind] = report.runway
+                self.route_changed.emit()
+            case Message():
+                self.message.emit(report.text)
 
         self.board_changed.emit()
 
     def _add_route_point(self, point: RoutePoint) -> None:
-        if point.number == 1:
+        if point.number <= 1:
             self._new_route = []
 
-        self._new_route.append(point.waypoint)
+        if point.waypoint is not None:
+            self._new_route.append(point.waypoint)
 
         if point.number == point.count == len(self._new_route):
             self._route = self._new_route
@@ -206,25 +247,52 @@ class Backend(QObject):
             if parameter.value != parameter.default:
                 self.act({'action': 'parameter', 'name': name, 'value': parameter.default})
 
-    @Slot('QVariantList')
-    def send_route(self, waypoints: list) -> None:
-        if not 1 <= len(waypoints) <= MAX_WAYPOINTS:
-            self.message.emit(f'A route needs 1 to {MAX_WAYPOINTS} waypoints')
-            return
+    @Slot(str, result='QVariantList')
+    def find_airports(self, text: str) -> list:
+        return [{'ident': ident, 'name': name} for ident, name in airports.find(text)]
 
-        points = [[point['latitude'], point['longitude'], point.get('height_m')] for point in waypoints]
-        self.act({'action': 'route', 'waypoints': points})
+    @Slot(str, result='QVariantList')
+    def runways(self, ident: str) -> list:
+        return airports.directions(ident)
+
+    @Slot(str, str, bool, result='QVariantMap')
+    def runway(self, ident: str, name: str, landing: bool) -> dict:  # noqa: FBT001
+        return asdict(airports.runway(ident, name, landing=landing))
+
+    @Slot('QVariantList', 'QVariantMap', 'QVariantMap')
+    def send_plan(self, waypoints: list, departure: dict, arrival: dict) -> None:
+        """An empty runway means that there is none."""
+        if len(waypoints) > MAX_WAYPOINTS:
+            self.message.emit(f'A route has at most {MAX_WAYPOINTS} waypoints')
+        elif not waypoints and not arrival:
+            self.message.emit('A flight plan needs a waypoint or a landing runway')
+        else:
+            self.act(_plan_action(waypoints, departure, arrival))
+
+    @Slot('QVariantMap')
+    def place_on_runway(self, departure: dict) -> None:
+        latitude, longitude, heading = Runway(**departure).line_up()
+        self.act(
+            {
+                'action': 'runway',
+                'latitude': latitude,
+                'longitude': longitude,
+                'elevation_m': departure['elevation_m'],
+                'heading_deg': heading,
+            }
+        )
 
     # Scenarios
 
     @Slot()
     def record_scenario(self) -> None:
         parameters = {name: parameter.value for name, parameter in self._parameters.items()}
-        waypoints = [[point.latitude, point.longitude, point.height_m] for point in self._route]
+        known = self._route or self._runways
+        plan = _plan_action(self._get_route(), self._get_departure(), self._get_arrival()) if known else {}
 
         try:
             start = scenario.start_actions(
-                self._telemetry, parameters, waypoints, gps_lost=self._gps_lost, delay=self._delay
+                self._telemetry, parameters, plan, gps_lost=self._gps_lost, delay=self._delay
             )
         except KeyError:
             self.message.emit('A scenario needs flight data from FlightGear')

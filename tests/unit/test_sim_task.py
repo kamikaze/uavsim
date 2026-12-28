@@ -119,3 +119,38 @@ async def test_paused_simulator_keeps_the_flight_data_coming(bus):
     assert telemetry.qsize() >= 6
     await stop(task)
     await flightgear.stop()
+
+
+@pytest.mark.asyncio
+async def test_aircraft_waits_above_the_runway_for_the_scenery(bus, monkeypatch):
+    monkeypatch.setattr(sim_task, 'SCENERY_INTERVAL', 0.1)
+    flightgear = FakeFlightGear()
+    flightgear.values |= {
+        '/sim/sceneryloaded': False,
+        '/position/altitude-ft': 1000.0,
+        '/position/altitude-agl-ft': 900.0,
+        '/engines/engine[1]/running': False,
+    }
+    await flightgear.start()
+    telemetry = bus.subscribe('sim.telemetry')
+    task = asyncio.create_task(sim_task.run_sim(port=flightgear.port))
+    await asyncio.wait_for(telemetry.get(), 2)
+    bus.publish(
+        'experiment.action',
+        {'action': 'runway', 'latitude': 1, 'longitude': 2, 'elevation_m': 20, 'heading_deg': 90},
+    )
+    await asyncio.sleep(0.4)
+
+    def heights():
+        return [float(value) for name, value in flightgear.sets if name == '/fdm/jsbsim/ic/h-sl-ft']
+
+    assert heights() == [pytest.approx(120 / 0.3048)]
+
+    flightgear.values['/sim/sceneryloaded'] = True
+    await wait_until(lambda: len(heights()) == 2)
+    await wait_until(lambda: ('/fdm/jsbsim/propulsion/set-running', '1') in flightgear.sets)
+    assert heights()[1] == pytest.approx(100 + 2 / 0.3048)
+    assert ('/controls/gear/brake-parking', 'true') in flightgear.sets
+    assert ('/fdm/jsbsim/propulsion/set-running', '0') not in flightgear.sets  # It runs already.
+    await stop(task)
+    await flightgear.stop()
