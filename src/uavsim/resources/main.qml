@@ -24,6 +24,11 @@ ApplicationWindow {
     // An empty runway means that there is none.
     readonly property bool hasDeparture: shownPlan.departure.name !== undefined
     readonly property bool hasArrival: shownPlan.arrival.name !== undefined
+    readonly property var path: planPath()
+    readonly property var progress: planProgress()
+    readonly property color passedColor: draft ? "#f28c28" : "#2468d8"
+    readonly property color nextColor: draft ? "#f28c28" : "#404040"
+    readonly property color aheadColor: draft ? "#f28c28" : "#808080"
     readonly property var phases: ({
         "OFF": "Off, hold USR for 1 s to switch on",
         "TAKEOFF": "Take-off",
@@ -82,6 +87,53 @@ ApplicationWindow {
             path.push(start.atDistanceAndAzimuth(approachLength(), course + 180), start)
         }
         return path
+    }
+
+    // How much of the plan is behind the aircraft: the points of the path that it has passed, and where it is on the
+    // line to the next one, or null when it is not on its way there.
+    function planProgress() {
+        const nothing = {passed: 0, position: null}
+        const number = board.waypoint
+        if (draft || number === undefined || !hasPosition)
+            return nothing
+
+        const phase = board.phase
+        const waypoints = shownRoute.length
+        const first = hasDeparture ? 2 : 0  // The path starts with both ends of the departure runway.
+
+        // After a landing the aircraft may be put on the departure runway for the next flight.
+        if (phase === "LANDED" && !(hasArrival && jetPos.distanceTo(runwayEnd(shownPlan.arrival)) < 5000))
+            return nothing
+        if (hasArrival && number > waypoints && (phase === "LANDED" || phase === "ROLLOUT"))
+            return {passed: path.length, position: null}
+        if (phase === "OFF")
+            return number > 1 ? {passed: Math.min(first + number - 1, path.length), position: null} : nothing
+
+        let next = first + number - 1
+        if (hasDeparture && (phase === "TAKEOFF" || phase === "ROLLOUT"))
+            next = 1
+        else if (phase === "APPROACH" || phase === "FLARE")
+            next = path.length - 1
+
+        if (next < 1 || next >= path.length)
+            return nothing
+
+        const start = path[next - 1]
+        const course = start.azimuthTo(path[next])
+        const along = start.distanceTo(jetPos) * Math.cos((start.azimuthTo(jetPos) - course) * Math.PI / 180)
+        const length = start.distanceTo(path[next])
+        return {passed: next, position: start.atDistanceAndAzimuth(Math.min(Math.max(along, 0), length), course)}
+    }
+
+    function passedPath() {
+        const points = path.slice(0, progress.passed)
+        return progress.position ? points.concat([progress.position]) : points
+    }
+
+    function pathAhead() {
+        if (progress.position)
+            return [progress.position].concat(path.slice(progress.passed))
+        return path.slice(Math.max(progress.passed - 1, 0))
     }
 
     // Like Pilot._way_in in firmware/board/pilot.py. Without a board it uses the usual values.
@@ -186,8 +238,14 @@ ApplicationWindow {
 
             MapPolyline {
                 line.width: 3
-                line.color: appWin.draft ? "#f28c28" : "#2468d8"
-                path: appWin.planPath()
+                line.color: appWin.aheadColor
+                path: appWin.pathAhead()
+            }
+
+            MapPolyline {
+                line.width: 4
+                line.color: appWin.passedColor
+                path: appWin.passedPath()
             }
 
             MapItemView {
@@ -214,12 +272,13 @@ ApplicationWindow {
                     anchorPoint.y: 12
 
                     sourceItem: Rectangle {
-                        readonly property bool next: !appWin.draft && appWin.board.waypoint === index + 1
+                        readonly property bool passed: appWin.progress.passed > index + (appWin.hasDeparture ? 2 : 0)
 
                         width: 24
                         height: 24
                         radius: 12
-                        color: appWin.draft ? "#f28c28" : next ? "#20a050" : "#2468d8"
+                        color: passed ? appWin.passedColor
+                            : appWin.board.waypoint === index + 1 ? appWin.nextColor : appWin.aheadColor
                         border.color: "white"
                         border.width: 2
 
@@ -241,8 +300,9 @@ ApplicationWindow {
                 required property var runway
                 required property string title
                 required property bool above
+                property bool passed: false
                 property bool next: false
-                readonly property color fill: appWin.draft ? "#f28c28" : next ? "#20a050" : "#2468d8"
+                readonly property color fill: passed ? appWin.passedColor : next ? appWin.nextColor : appWin.aheadColor
 
                 visible: runway.name !== undefined
                 coordinate: visible ? appWin.runwayStart(runway) : QtPositioning.coordinate(0, 0)
@@ -288,12 +348,14 @@ ApplicationWindow {
             RunwayMarker {
                 runway: appWin.shownPlan.departure
                 title: "Take-off"
+                passed: appWin.progress.passed > 0
                 above: true
             }
 
             RunwayMarker {
                 runway: appWin.shownPlan.arrival
                 title: "Landing"
+                passed: appWin.progress.passed === appWin.path.length
                 above: false
                 next: appWin.board.waypoint === appWin.shownRoute.length + 1
             }
