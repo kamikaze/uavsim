@@ -1,4 +1,4 @@
-FROM docker.io/library/python:3.14-slim-trixie AS build
+FROM docker.io/library/python:3.15-slim-trixie AS build
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/uavsim \
     UV_PYTHON_DOWNLOADS=never \
@@ -21,7 +21,7 @@ ARG VERSION=0.0.0
 RUN SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION} uv sync --locked --no-dev --no-editable
 
 
-FROM docker.io/library/python:3.14-slim-trixie
+FROM docker.io/library/python:3.15-slim-trixie
 
 # Libraries that the Qt in the PySide6 wheels expects from the system.
 RUN apt-get update \

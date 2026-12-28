@@ -7,7 +7,7 @@ name = "uavsim"
 dynamic = ["version"]
 description = "UAV Simulator"
 readme = "README.md"
-requires-python = ">=3.14.2,<3.15"
+requires-python = ">=3.15,<3.16"
 license = { file = "LICENSE" }
 authors = [
     { name = "Oleg Korsak", email = "kamikaze.is.waiting.you@gmail.com" }
@@ -25,7 +25,6 @@ classifiers = [
 dependencies = [
     "PySide6-Addons",
     "qasync",
-    "h5py",
     "numpy",
     "pyqtgraph",
     "pyserial",
@@ -71,7 +70,7 @@ universal = true
 [tool.ruff]
 line-length = 120
 indent-width = 4
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.analyze]
 detect-string-imports = true
@@ -135,9 +134,8 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["DTZ", "S101"]
-# Flight statistics go to /tmp by design.
-"src/uavsim/__main__.py" = ["S108"]
-"src/uavsim/stats_task.py" = ["S108"]
+# Flight recordings go to /tmp by design.
+"src/uavsim/recording.py" = ["S108"]
 
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "double"

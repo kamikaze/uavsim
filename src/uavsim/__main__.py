@@ -10,6 +10,6 @@ if __name__ == '__main__':
         extra_tasks=[
             lambda: run_sim(telnet_host='127.0.0.1', telnet_port=5901),
             lambda: run_uav(serial_path=None),  # finds a PyBoard on USB; set serial_path for another port
-            lambda: run_stats(output_dir='/tmp'),
+            run_stats,
         ]
     )
