@@ -23,8 +23,18 @@ MIN_THROTTLE = 0.2
 # The bridge does not report the throttle position, so speed hold starts from this value.
 INITIAL_THROTTLE = 0.6
 
-# Direction hold: steer to this point. Decimal degrees, south and west are negative.
-TARGET_LAT, TARGET_LON = 56.92361, 23.97111  # Riga airport (EVRA)
+# Route: fly to these points in order, then stay around the last one. At least one is needed.
+# Latitude and longitude in decimal degrees, south and west are negative. The third value is the height
+# to fly on the way there, in metres above sea level, or None to keep the height.
+WAYPOINTS = (
+    (56.51750, 21.09694, None),  # Liepaja airport (EVLA)
+    (57.35778, 21.54417, None),  # Ventspils airport (EVVA)
+    (56.92361, 23.97111, None),  # Riga airport (EVRA)
+)
+# A waypoint counts as reached at this distance in metres, or earlier when the next leg needs a turn.
+ARRIVAL_M = 1000
+
+# Direction hold.
 # Degrees of bank per degree of heading error, and the steepest bank.
 BANK_PER_HEADING_ERROR = 1.0
 MAX_BANK = 25
@@ -32,7 +42,8 @@ MAX_BANK = 25
 AILERON_PER_BANK_ERROR = 0.003
 MAX_AILERON = 0.3
 
-# Height hold. Set the target, in metres above sea level, to None to hold the height at the moment of engaging.
+# Height hold, until the route gives a height. Set the target, in metres above sea level, to None to hold
+# the height at the moment of engaging.
 TARGET_ALTITUDE_M = None
 # Climb rate in m/s per metre of height error, and the fastest climb or descent.
 CLIMB_PER_HEIGHT_ERROR = 0.1

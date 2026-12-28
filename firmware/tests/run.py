@@ -14,6 +14,7 @@ import link
 from app import App
 from control import DirectionHold, HeightHold, SpeedHold, bearing, turn
 from lsm303 import LSM303
+from route import Route, distance
 
 GGA = b'$GPGGA,190518.000,5655.4160,N,02358.2660,E,1,7,1.15,30.4800,M,23.7,M,,*56'
 RMC = b'$GPRMC,190518.000,A,5655.4160,N,02358.2660,E,%s,267.70,271226,,,A*6D'
@@ -53,15 +54,16 @@ def with_checksum(line):
 class Bench:
     """An App with a fake port, clock, button and display."""
 
-    def __init__(self, imu=None):
+    def __init__(self, imu=None, settings=config):
         self.now = 0
         self.pressed = False
         self.port = Port()
-        self.app = App(self.port, Screen(), lambda: self.pressed, imu, config, lambda: self.now)
+        self.app = App(self.port, Screen(), lambda: self.pressed, imu, settings, lambda: self.now)
         self.altitude = 3000
+        self.position = GGA
 
     def telemetry(self, speed, attitude=(90, 0)):
-        for line in (GGA.replace(b'30.4800', str(self.altitude).encode()), RMC % str(speed).encode()):
+        for line in (self.position.replace(b'30.4800', str(self.altitude).encode()), RMC % str(speed).encode()):
             self.port.incoming += with_checksum(line) + b'\n'
         self.port.incoming += '$EXINJ,{0},{1},0,{0},NA\n'.format(*attitude).encode()
 
@@ -270,7 +272,7 @@ def test_aileron_sign_and_limits():
 def test_direction_hold_flies_to_the_airport():
     """Point aircraft at 500 kt with a roll rate per aileron and 0.75 s of delay, from every heading."""
     from math import cos, radians, sin, tan
-    d = DirectionHold(config.TARGET_LAT, config.TARGET_LON, config.BANK_PER_HEADING_ERROR, config.MAX_BANK,
+    d = DirectionHold(56.92361, 23.97111, config.BANK_PER_HEADING_ERROR, config.MAX_BANK,
                       config.AILERON_PER_BANK_ERROR, config.MAX_AILERON)
     for start in range(0, 360, 30):
         for roll_rate in (30, 100):
@@ -287,6 +289,164 @@ def test_direction_hold_flies_to_the_airport():
                 assert abs(roll) < 35, (start, roll_rate, roll)
             assert closest < 1, (start, roll_rate, closest)
             assert away < 60, (start, roll_rate, away)  # stays near the airport after passing it
+
+
+# Speed at which a 25 degree bank turns with a radius of 14.5 km.
+FAST = 500
+
+
+def route(*waypoints):
+    return Route(waypoints, 25, 1000)
+
+
+def test_distance():
+    assert abs(distance(56, 24, 57, 24) - 111195) < 100
+    assert abs(distance(0, 179.5, 0, -179.5) - 111195) < 100  # across the date line
+    assert abs(distance(51.4775, -0.4614, 56.92361, 23.97111) - 1689400) < 3000  # London Heathrow to Riga
+    assert abs(distance(56.92361, 23.97111, 56.92451, 23.97111) - 100) < 2  # with 32-bit floats too
+
+
+def test_route_turns_early_for_the_next_leg():
+    # Flying north to 57, then east: a right angle needs one turn radius.
+    r = route((57, 24, None), (57, 26, None))
+    assert not r.update(57 - 16000 / 111195, 24, 0, FAST) and r.index == 0
+    assert r.update(57 - 13000 / 111195, 24, 0, FAST) and r.index == 1
+    # Half the speed needs a quarter of the distance.
+    r = route((57, 24, None), (57, 26, None))
+    assert not r.update(57 - 5000 / 111195, 24, 0, FAST / 2)
+    assert r.update(57 - 3300 / 111195, 24, 0, FAST / 2)
+
+
+def test_route_goes_over_a_waypoint_that_needs_no_turn():
+    r = route((57, 24, None), (58, 24, None))
+    assert not r.update(57 - 1500 / 111195, 24, 0, FAST)
+    assert r.update(57 - 900 / 111195, 24, 0, FAST)
+
+
+def test_route_does_not_leave_a_reversal_earlier_than_one_radius():
+    r = route((57, 24, None), (56, 24, None))
+    assert not r.update(57 - 16000 / 111195, 24, 0, FAST)
+    assert r.update(57 - 13000 / 111195, 24, 0, FAST)
+
+
+def test_route_gives_up_a_waypoint_inside_the_turning_circle():
+    # The first waypoint is 20 km to the right, so turning toward it would circle it for ever.
+    beside = 20000 / 111195 / 0.5446  # degrees of longitude at 57 north
+    r = route((57, 24 + beside, None), (58, 24 + beside, None))
+    assert not r.update(57, 24, 45, FAST)  # still getting closer
+    assert r.update(57, 24, 0, FAST)
+    # One straight behind can be reached by turning round.
+    r = route((57, 24, None), (58, 24, None))
+    assert not r.update(57 + 20000 / 111195, 24, 0, FAST)
+
+
+def test_route_stays_at_the_last_waypoint():
+    r = route((57, 24, None))
+    for heading in (0, 90, 180):
+        assert not r.update(57, 24, heading, FAST) and r.waypoint()[:2] == (57, 24)
+
+
+def test_route_keeps_the_last_height_given():
+    r = route((57, 24, None), (57, 25, 2000), (57, 26, None), (57, 27, 0))
+    heights = []
+    for r.index in range(4):
+        heights.append(r.height())
+    assert heights == [None, 2000, 2000, 0]
+
+
+class Settings:
+    """The board settings with some replaced."""
+
+    def __init__(self, **changes):
+        for name in dir(config):
+            if not name.startswith('_'):
+                setattr(self, name, getattr(config, name))
+        for name, value in changes.items():
+            setattr(self, name, value)
+
+
+# The bench flies at 56.9236, 23.9711.
+NEAR, EAST, SOUTH = (56.9236, 23.9711, None), (56.9236, 30, 3500), (50, 23.9711, None)
+
+
+def test_app_steers_and_climbs_to_the_next_waypoint():
+    b = Bench(settings=Settings(WAYPOINTS=((56.9236, 20, None), EAST)))
+    b.run(500, 200)
+    b.press(1100, 200)
+    assert b.app.route.index == 0 and b.app.height.target_m == 3000
+    b.run(1000, 200)
+    assert b.sent(b'3')[-1] != 0  # heading east, and the first waypoint is west
+    b = Bench(settings=Settings(WAYPOINTS=(NEAR, EAST)))
+    b.engage(200)
+    b.run(1000, 200)
+    assert b.app.route.index == 1 and b.app.height.target_m == 3500
+    assert b.app.direction.bearing_from(b.app.telemetry.lat, b.app.telemetry.lon) < 90
+    assert abs(b.sent(b'3')[-1]) < 0.01 and b.sent(b'4')[-1] < 0
+
+
+def test_app_follows_the_route_only_while_holding():
+    b = Bench(settings=Settings(WAYPOINTS=(NEAR, EAST, SOUTH)))
+    b.run(2000, 200)
+    assert b.app.route.index == 0
+
+
+def test_app_continues_the_route_when_switched_on_again():
+    b = Bench(settings=Settings(WAYPOINTS=(NEAR, EAST, SOUTH)))
+    b.engage(200)
+    b.run(1000, 200)
+    b.press(1100, 200)
+    b.engage(200)
+    assert b.app.route.index == 1 and b.app.height.target_m == 3500
+
+
+def test_waypoint_height_comes_before_the_fixed_height():
+    b = Bench(settings=Settings(WAYPOINTS=(EAST,), TARGET_ALTITUDE_M=1000))
+    b.engage(200)
+    assert b.app.height.target_m == 3500
+    b = Bench(settings=Settings(WAYPOINTS=(SOUTH,), TARGET_ALTITUDE_M=1000))
+    b.engage(200)
+    assert b.app.height.target_m == 1000
+
+
+def test_route_flies_past_every_waypoint_in_order():
+    """The point aircraft of the airport test, on the route in the settings and on one with sharp turns."""
+    from math import cos, radians, sin, tan
+    sharp = ((57.0, 22.0, None), (57.0, 23.5, None), (56.2, 22.2, None), (57.4, 22.3, None))
+    for waypoints in (config.WAYPOINTS, sharp):
+        for start in range(0, 360, 60):
+            r = Route(waypoints, config.MAX_BANK, config.ARRIVAL_M)
+            d = DirectionHold(0, 0, config.BANK_PER_HEADING_ERROR, config.MAX_BANK,
+                              config.AILERON_PER_BANK_ERROR, config.MAX_AILERON)
+            lat, lon, heading, roll, ailerons = 56.0, 21.0, start, 0.0, [0.0] * 3
+            closest = [1e9] * len(waypoints)
+            for _ in range(4 * 3000):
+                r.update(lat, lon, heading, FAST)
+                d.lat, d.lon = r.waypoint()[:2]
+                ailerons.append(d.aileron((0, lat * 60, 'N'), (0, lon * 60, 'E'), heading, roll))
+                roll += ailerons.pop(0) * 60 * 0.25
+                heading = (heading + 57.3 * 9.81 * tan(radians(roll)) / 257 * 0.25) % 360
+                lat += 257 * cos(radians(heading)) * 0.25 / 111200
+                lon += 257 * sin(radians(heading)) * 0.25 / 111200 / cos(radians(lat))
+                for i, point in enumerate(waypoints):
+                    closest[i] = min(closest[i], distance(lat, lon, *point[:2]))
+                if r.index == len(waypoints) - 1 and closest[-1] < 1000:
+                    break
+            assert r.index == len(waypoints) - 1 and closest[-1] < 1000, (start, r.index, closest)
+            assert max(closest) < 14500, (start, closest)  # one turn radius
+
+
+def test_flight_screen_shows_the_waypoint():
+    b = Bench(settings=Settings(WAYPOINTS=(SOUTH, EAST)))
+    b.run(500, 200)
+    shown = []
+
+    class Recorder:
+        def text(self, text, *_):
+            shown.append(text)
+
+    dashboard.flight(Recorder(), b.app)
+    assert any('WP 1/2 770 KM' in text for text in shown), shown
+    assert max(len(text) for text in shown) <= 32
 
 
 def height_hold():
