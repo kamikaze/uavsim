@@ -72,7 +72,8 @@ def draw(display, app):
         display.fill_rect(192, 0, 64, 9, WHITE)
         display.text('NO DATA', 196, 1, 0)
     else:
-        display.text('HOLD' if app.energy.engaged else 'MANUAL', 196, 1, WHITE)
+        status = 'LOW SPD' if app.energy.low_speed else 'HOLD' if app.energy.engaged else 'MANUAL'
+        display.text(status, 196, 1, WHITE)
 
     # Throttle bar
     display.rect(0, 58, 256, 6, GREY)

@@ -21,7 +21,7 @@ The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
 - **Short press on USR:** next screen (flight data, attitude, compass).
 - **Hold USR for one second:** switch speed, direction and height hold on or off, all together.
 
-The settings are in `board/config.py`. `TARGET_SPEED_KT` is 500 kt, and `WAYPOINTS` is the
+The settings are in `board/config.py`. The app can change most of them, and the route, until the next reset. `TARGET_SPEED_KT` is 500 kt, and `WAYPOINTS` is the
 [route](#route). The height is the one the aircraft has when you switch the holds on, until a waypoint gives
 another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
 
@@ -39,6 +39,11 @@ Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `A
 If the nose keeps going up and down, lower `ELEVATOR_PER_PATH_ERROR` and `ELEVATOR_TRIM_RATE` together.
 The green LED means that data is arriving.
 
+## Low airspeed
+
+When the airspeed drops below `MIN_AIRSPEED_KT`, the board gives full throttle and descends until the aircraft is a tenth faster.
+The screen shows `LOW SPD`. The default, 180 kt, is a guess for a jet, so set it above the stall speed of your aircraft.
+
 ## Speed and height
 
 Speed and height are held together, because a climb costs speed and a descent gives it back. This is known as
@@ -52,7 +57,7 @@ total energy control (TECS). The code is in `board/control.py`.
   with too little power still slows down.
 - It aims to change the speed by no more than 1 m/s, about 2 knots, per second (`MAX_ACCELERATION`).
 
-The PID panel on the map replaces `KP`, `KI` and `KD` until the next reset. They have the same units as before:
+`KP`, `KI` and `KD` have the same units as before:
 throttle per knot. They now act on the energy error, which is the speed error when the height is right. The old
 defaults, 0.4, 0.2 and 0.1, make the throttle jump between its limits.
 
@@ -81,8 +86,8 @@ WAYPOINTS = (
 
 The aircraft follows the straight line between two waypoints, also in a crosswind. The first line starts where
 you switch the holds on. This is known as L1 guidance: the board aims at a point on the line some distance ahead
-and banks for the circle that leads there. It uses the direction of movement, worked out from the last two
-positions, because the heading is different in a crosswind.
+and banks for the circle that leads there. It uses the course from the GPS data,
+because the heading is different in a crosswind.
 
 If the aircraft weaves around the line, raise `L1_PERIOD`. If it comes back to the line too slowly, lower it.
 
@@ -102,8 +107,8 @@ mpremote cp board/*.py :
 mpremote reset
 ```
 
-Update the simulator at the same time. The board drops position and speed sentences with a
-wrong checksum, which is what older versions of the simulator send.
+Update the app at the same time. The board drops every sentence without a right checksum, and older versions of the
+app send some without one.
 
 `main.py` uses the USB serial port for flight data, so do not add `print` calls to it.
 Close `mpremote` before starting the simulator, because both use the same port.
@@ -130,9 +135,9 @@ micropython firmware/tests/run.py
 
 ## Known limits
 
-- The simulator does not report the throttle position. Speed hold starts from
+- The app does not send the throttle position. Speed hold starts from
   `INITIAL_THROTTLE`, so the throttle can jump when you first switch it on.
-- Speed is the speed over the ground, because the simulator does not send the airspeed. In a strong wind the
-  airspeed differs by up to the wind speed.
-- It does not report the elevator position either. Height hold starts with the elevator centred, or where
+- The speed that is held is the speed over the ground. In a strong wind the airspeed differs by up to the wind speed.
+  High up, the airspeed that the app shows is also much lower than the real speed through the air.
+- It does not send the elevator position either. Height hold starts with the elevator centred, or where
   the last hold left it. Trim the aircraft for level flight first, or it can lose some height.

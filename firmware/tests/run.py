@@ -13,12 +13,13 @@ import dashboard
 import link
 from app import App
 from control import EnergyHold, bearing, turn
-from guidance import LineGuidance, ground_track
+from guidance import LineGuidance
 from lsm303 import LSM303
+from parameters import LIMITS, allowed
 from route import Route, distance
 
 GGA = b'$GPGGA,190518.000,5655.4160,N,02358.2660,E,1,7,1.15,30.4800,M,23.7,M,,*56'
-RMC = b'$GPRMC,190518.000,A,5655.4160,N,02358.2660,E,%s,267.70,271226,,,A*6D'
+RMC = b'$GPRMC,190518.000,A,5655.4160,N,02358.2660,E,%s,90.00,271226,,,A*6D'
 
 
 class Port:
@@ -62,11 +63,28 @@ class Bench:
         self.app = App(self.port, Screen(), lambda: self.pressed, imu, settings, lambda: self.now)
         self.altitude = 3000
         self.position = GGA
+        self.course = b'90.00'
+        self.airspeed = None
+        self.paused = False
 
     def telemetry(self, speed, attitude=(90, 0)):
-        for line in (self.position.replace(b'30.4800', str(self.altitude).encode()), RMC % str(speed).encode()):
-            self.port.incoming += with_checksum(line) + b'\n'
-        self.port.incoming += '$EXINJ,{0},{1},0,{0},NA\n'.format(*attitude).encode()
+        # Real flight data always moves a little. Data that stands still means that the simulator is paused.
+        pitch = 0 if self.paused else self.now % 500 / 1e5
+        lines = [self.position.replace(b'30.4800', str(self.altitude).encode())]
+        lines.append((RMC % str(speed).encode()).replace(b'90.00', self.course))
+        if self.airspeed is not None:
+            lines.append('$EXAIR,{}'.format(self.airspeed).encode())
+        lines.append('$EXINJ,{0},{1},{2},{0},NA'.format(*attitude, pitch).encode())
+        self.port.incoming += b''.join(with_checksum(line) + b'\n' for line in lines)
+
+    def request(self, *fields):
+        self.port.incoming += link.sentence(*fields)
+
+    def reports(self, name):
+        """The fields of the lines with this name that the board sent."""
+        found = [line for line in self.port.sent if line.startswith(b'$' + name)]
+        assert all(link.checksum_ok(line.strip()) for line in found)
+        return [line.decode().split('*')[0].split(',')[1:] for line in found]
 
     def run(self, ms, speed=None):
         for _ in range(ms // 10):
@@ -106,17 +124,28 @@ def test_position_and_altitude():
     assert abs(t.altitude_m - 30.48) < 1e-3
 
 
-def test_attitude_and_gains():
+def test_attitude_course_and_airspeed():
     t = link.Telemetry()
     assert link.parse(b'$EXINJ,271.5,-3.25,4.5,271.5,NA', t) == '$EXINJ'
     assert (t.heading, t.roll, t.pitch, t.yaw) == (271.5, -3.25, 4.5, 271.5)
-    assert link.parse(b'$EXTPID,0.5,0.25,0.125,NA', t) == (0.5, 0.25, 0.125)
+    assert link.parse(RMC % b'10', t) == '$GPRMC' and (t.speed_kt, t.course) == (10, 90)
+    assert link.parse((RMC % b'0').replace(b'90.00', b''), t) == '$GPRMC' and t.course is None
+    assert link.parse(b'$EXAIR,250.5', t) == '$EXAIR' and t.airspeed_kt == 250.5
+
+
+def test_requests():
+    t = link.Telemetry()
+    assert link.parse(link.sentence('EXGET').strip(), t, True) == ('get',)
+    assert link.parse(b'$EXSET,KP,0.5', t) == ('set', 'KP', 0.5)
+    assert link.parse(b'$EXSET,TARGET_SPEED_KT,', t) == ('set', 'TARGET_SPEED_KT', None)
+    assert link.parse(b'$EXWPT,1,2,56.5,-21.25,', t) == ('waypoint', 1, 2, (56.5, -21.25, None))
+    assert link.parse(b'$EXWPT,2,2,56.5,21.25,900', t) == ('waypoint', 2, 2, (56.5, 21.25, 900))
 
 
 def test_damaged_lines_change_nothing():
     t = link.Telemetry()
     bad = (b'', b'hello', b'$GPGGA', b'$GPGGA,1,x,N,y,E', b'$EXINJ,nan,1,2', b'$EXINJ,1,2',
-           b'$EXTPID,a,b,c', b'$EXTPID,inf,0,0,NA', b'$\xff\xfe,1', b'$GPRMC,1,V,,,,,0,0,,')
+           b'$EXSET,KP,x', b'$EXSET,KP,inf', b'$EXSET', b'$EXWPT,3,2,1,1,', b'$EXWPT,1,1,91,1,', b'$\xff\xfe,1', b'$GPRMC,1,V,,,,,0,0,,')
     for line in bad:
         assert link.parse(line, t) is None, line
     assert t.lat is None and t.heading is None and t.speed_kt is None
@@ -126,6 +155,7 @@ def test_checksum():
     t = link.Telemetry()
     assert link.parse(RMC % b'10', t, True) is None
     assert link.parse(with_checksum(GGA), t, True) == '$GPGGA'
+    assert link.parse(b'$EXINJ,1,2,3,1,NA', t, True) is None
 
 
 def test_command_format_matches_bridge():
@@ -192,7 +222,7 @@ def test_nothing_is_sent_until_engaged():
     b.press(1100)
     assert not b.app.energy.engaged
     b.run(3000, 200)
-    assert b.port.sent == []
+    assert all(line.startswith(b'$') for line in b.port.sent)  # Only reports, no commands
 
 
 def test_short_press_changes_screen_and_long_press_switches_hold():
@@ -215,9 +245,9 @@ def test_engines_get_the_same_throttle_and_command_rates_are_limited():
     b.port.sent.clear()
     b.run(6000, 200)
     throttle = [c for c in b.port.sent if c[:2] in (b'1,', b'2,')]
-    assert 18 <= len(throttle) <= 22, len(throttle)
+    assert 58 <= len(throttle) <= 62, len(throttle)
     for surface in (b'3', b'4'):
-        assert 28 <= len(b.sent(surface)) <= 31, len(b.sent(surface))
+        assert 58 <= len(b.sent(surface)) <= 61, len(b.sent(surface))
     assert all(a[:2] == b'1,' and b[:2] == b'2,' and a[2:] == b[2:] for a, b in zip(throttle[::2], throttle[1::2]))
 
 
@@ -226,9 +256,9 @@ def test_lost_telemetry_releases_hold():
     b.engage(200)
     b.run(3000)
     assert not b.app.link_ok and not b.app.energy.engaged
-    count = len(b.port.sent)
+    b.port.sent.clear()
     b.run(3000, 200)
-    assert b.app.link_ok and not b.app.energy.engaged and len(b.port.sent) == count
+    assert b.app.link_ok and not b.app.energy.engaged and not b.sent(b'3')
 
 
 def test_release_centres_the_ailerons():
@@ -247,7 +277,7 @@ def test_each_missing_sentence_prevents_and_releases_holds():
 
         def feed(ms, skip=None):
             for _ in range(ms // 250):
-                lines = [with_checksum(GGA), with_checksum(RMC % b'400'), b'$EXINJ,90,0,0,90,NA']
+                lines = [with_checksum(GGA), with_checksum(RMC % b'400'), with_checksum(b'$EXINJ,90,0,0,90,NA')]
                 b.port.incoming += b''.join(s + b'\n' for i, s in enumerate(lines) if i != skip)
                 b.run(250)
 
@@ -265,6 +295,8 @@ def test_each_missing_sentence_prevents_and_releases_holds():
         assert b.app.energy.engaged
         feed(3000, missing)
         assert not b.app.energy.engaged
+        # The app hears about it, as long as any flight data arrives.
+        assert missing == 2 or b.reports(b'EXSTA')[-1][0] == '0'
 
 
 def test_bearing_and_turn():
@@ -274,23 +306,6 @@ def test_bearing_and_turn():
             ((51.4775, -0.4614, 56.92361, 23.97111), 59.47)):  # London Heathrow to Riga
         assert abs(turn(bearing(*args), expected)) < 0.3, (args, bearing(*args))
     assert turn(350, 10) == 20 and turn(10, 350) == -20
-
-
-def nmea(lat, lon):
-    """Position as the link gives it."""
-    return tuple((int(abs(v)), (abs(v) - int(abs(v))) * 60, half[v < 0]) for v, half in ((lat, 'NS'), (lon, 'EW')))
-
-
-def test_ground_track():
-    for start, end, expected in (
-            ((56, 24), (56.001, 24), 0), ((56, 24), (56, 24.001), 90), ((56, 24), (55.999, 24), 180),
-            ((60, 24), (60.001, 24.002), 45), ((-33.5, -70.5), (-33.501, -70.5), 180),
-            ((-33.5, -70.5), (-33.5, -70.501), 270),
-            ((0.0005, 0.0005), (-0.0005, -0.0005), 225),  # across the equator and Greenwich
-            ((0, 179.9995), (0, -179.9995), 90)):  # across the date line
-        track = ground_track(nmea(*start), *nmea(*end))
-        assert abs(turn(track, expected)) < 1, (start, end, track)
-    assert ground_track(nmea(56, 24), *nmea(56.0001, 24)) is None  # 11 metres
 
 
 def guidance():
@@ -453,7 +468,7 @@ class Aircraft:
         self.last = None
 
     def step(self, bank):
-        from math import cos, radians, sin, tan
+        from math import atan2, cos, degrees, radians, sin, tan
         aileron = config.AILERON_PER_BANK_ERROR * (bank - self.roll)
         self.ailerons.append(min(config.MAX_AILERON, max(-config.MAX_AILERON, aileron)))
         self.roll += self.ailerons.pop(0) * self.roll_rate * 0.25
@@ -461,10 +476,9 @@ class Aircraft:
         north = 257 * cos(radians(self.heading)) + self.wind_north
         east = 257 * sin(radians(self.heading)) + self.wind_east
         self.speed = (north ** 2 + east ** 2) ** 0.5
-        last = nmea(self.lat, self.lon)
         self.lat += north * 0.25 / 111195
         self.lon += east * 0.25 / 111195 / cos(radians(self.lat))
-        self.track = ground_track(last, *nmea(self.lat, self.lon))
+        self.track = degrees(atan2(east, north)) % 360
 
 
 def test_guidance_follows_the_line_in_a_crosswind():
@@ -612,23 +626,120 @@ def test_height_settles_with_an_aircraft_out_of_trim():
         assert abs(hold.elevator + 0.06) < 0.01
 
 
-def test_panel_gains_reach_the_throttle():
-    b = Bench()
-    b.port.incoming += b'$EXTPID,0.4,0.2,0.1,NA\n'
-    b.run(100)
-    assert (b.app.energy.kp, b.app.energy.ki, b.app.energy.kd) == (0.4, 0.2, 0.1)
-
-
-def test_app_steers_by_ground_track():
+def test_app_steers_by_course():
     # Pointing north but drifting east, on a line to the north.
     b = Bench(settings=Settings(WAYPOINTS=((60, 23.9711, None),)))
     b.engage(500)
-    for i in range(1, 5):
-        minutes = 58.266 + i * 0.05
-        b.position = GGA.replace(b'02358.2660', '023{:07.4f}'.format(minutes).encode())
-        b.telemetry(500, (0, 0))
-        b.run(250)
-    assert abs(b.app.track - 90) < 1 and b.app.bank == -config.MAX_BANK
+    b.telemetry(500, (0, 0))
+    b.run(100)
+    assert b.app.bank == -config.MAX_BANK
+    # A receiver that stands still gives no course, so the heading has to do.
+    b.course = b''
+    b.telemetry(500, (0, 1))
+    b.run(100)
+    assert abs(b.app.bank) < 1
+
+
+def test_paused_simulator_does_not_wind_up_the_controls():
+    b = Bench()
+    b.engage(450)
+    b.altitude = 2990
+    b.run(1000, 450)
+    b.paused = True
+    b.run(500, 450)
+    throttle, elevator = b.app.energy.throttle, b.app.energy.elevator
+    b.run(60000, 450)
+    assert b.app.energy.engaged and (b.app.energy.throttle, b.app.energy.elevator) == (throttle, elevator)
+    b.paused = False
+    b.run(500, 450)
+    assert b.app.energy.throttle != throttle
+
+
+def test_app_reads_and_changes_settings():
+    b = Bench(settings=Settings())
+    b.run(500, 400)
+    b.request('EXGET')
+    b.run(1000, 400)
+    values = {name: fields for name, *fields in b.reports(b'EXPAR')}
+    assert sorted(values) == sorted(name for name, _, _ in LIMITS)
+    assert values['TARGET_SPEED_KT'] == ['500', '30', '1000', '1', '500'] and values['TARGET_ALTITUDE_M'][0] == ''
+    assert values['KP'] == ['0.05', '0', '1', '0', '0.05']
+    assert len(b.reports(b'EXWPT')) == len(config.WAYPOINTS)
+
+    b.engage(400)
+    for name, value in (('KP', 0.4), ('L1_PERIOD', 50), ('MAX_BANK', 15), ('TARGET_SPEED_KT', 420), ('MAX_CLIMB', 5)):
+        b.request('EXSET', name, value)
+    b.run(200, 400)
+    app = b.app
+    assert (app.energy.kp, app.guidance.period, app.guidance.max_bank, app.route.max_bank) == (0.4, 50, 15, 15)
+    assert app.energy.target_kt == 420 and app.energy.engaged
+    assert b.reports(b'EXPAR')[-1][:2] == ['MAX_CLIMB', '5'] and b.reports(b'EXPAR')[-1][-1] == '10'
+
+
+def test_settings_are_within_their_own_limits():
+    for name, _, _ in LIMITS:
+        assert allowed(name, getattr(config, name)), name
+
+
+def test_app_refuses_settings_outside_the_limits():
+    b = Bench(settings=Settings())
+    b.run(500, 400)
+    for name, value in (('KP', 5), ('KP', -1), ('KP', None), ('MAX_BANK', 90), ('WAYPOINTS', 1), ('nothing', 1)):
+        b.request('EXSET', name, value)
+    b.run(500, 400)
+    assert b.app.config.KP == config.KP and b.app.config.WAYPOINTS == config.WAYPOINTS
+    # The app hears the value that still applies.
+    assert [r[:2] for r in b.reports(b'EXPAR')] == [['KP', '0.05']] * 3 + [['MAX_BANK', '25']]
+
+
+def test_app_takes_a_new_route_in_flight():
+    b = Bench(settings=Settings())
+    b.engage(400)
+    old = b.app.route.waypoints
+    b.request('EXWPT', 1, 2, 57.5, 24.5, 3200)
+    b.run(200, 400)
+    assert b.app.route.waypoints == old  # Not complete yet
+    b.request('EXWPT', 2, 2, 58, 25, None)
+    b.run(200, 400)
+    assert b.app.route.waypoints == ((57.5, 24.5, 3200), (58, 25, None))
+    assert b.app.route.index == 0 and b.app.route.start is not None and b.app.energy.target_m == 3200
+    assert b.reports(b'EXWPT') == [['1', '2', '57.50000', '24.50000', '3200'], ['2', '2', '58.00000', '25.00000', '']]
+    # One line is lost, so the route stays.
+    b.request('EXWPT', 1, 3, 1, 1, None)
+    b.request('EXWPT', 3, 3, 1, 1, None)
+    b.run(200, 400)
+    assert len(b.app.route.waypoints) == 2
+
+
+def test_app_reports_its_state():
+    b = Bench()
+    b.run(1000, 400)
+    on, low, speed, height, bank, number, count = b.reports(b'EXSTA')[-1][:7]
+    assert (on, low, speed, height, bank, number, count) == ('0', '0', '', '', '', '1', str(len(config.WAYPOINTS)))
+    b.engage(400)
+    b.run(1000, 400)
+    on, _, speed, height = b.reports(b'EXSTA')[-1][:4]
+    assert (on, speed, height) == ('1', '500', '3000')
+
+
+def test_low_airspeed_trades_height_for_speed():
+    b = Bench()
+    b.engage(400)
+    b.airspeed = config.MIN_AIRSPEED_KT - 5
+    b.run(1000, 400)
+    assert b.app.energy.low_speed and b.app.energy.throttle == 1 and b.sent(b'4')[-1] > 0.05  # nose down
+    b.airspeed = config.MIN_AIRSPEED_KT * 1.05
+    b.run(500, 400)
+    assert b.app.energy.low_speed  # until it is a tenth faster
+    b.airspeed = config.MIN_AIRSPEED_KT * 1.11
+    b.run(500, 400)
+    assert not b.app.energy.low_speed
+    # Without airspeed there is nothing to guard.
+    b.airspeed = config.MIN_AIRSPEED_KT - 5
+    b.run(500, 400)
+    b.airspeed = None
+    b.run(2500, 400)
+    assert b.app.energy.engaged and not b.app.energy.low_speed
 
 
 def test_app_holds_the_height_at_engaging():

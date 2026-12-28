@@ -35,6 +35,12 @@ class Route:
         # Where the line to the waypoint starts, as (latitude, longitude). None goes straight to the waypoint.
         self.start = None
 
+    def replace(self, waypoints):
+        """Starts over with other waypoints."""
+        self.waypoints = waypoints
+        self.index = 0
+        self.start = None
+
     def begin(self, lat, lon):
         """Starts or continues the route with a line from here to the current waypoint."""
         self.start = (lat, lon)

@@ -6,32 +6,6 @@ from control import GRAVITY, MS_PER_KNOT, bearing, limit, turn
 from route import distance
 
 
-def ground_track(last, lat, lon):
-    """The direction of movement between two positions as (degrees, minutes, half), or None when too close.
-
-    It differs from the heading in a crosswind. Minutes are subtracted before anything else, because the
-    board's 32-bit floats can't hold a small step in decimal degrees.
-    """
-    north = _minutes_between(last[0], lat)
-    east = _minutes_between(last[1], lon) * cos(radians(lat[0] + lat[1] / 60))
-
-    if north * north + east * east < 0.01 ** 2:  # 19 metres
-        return None
-
-    return bearing(0, 0, north / 60, east / 60)
-
-
-def _minutes_between(last, now):
-    if last[2] == now[2]:
-        minutes = (now[0] - last[0]) * 60 + (now[1] - last[1])
-        return -minutes if now[2] in 'SW' else minutes
-
-    # Across the equator or a meridian
-    minutes = now[0] * 60 + now[1] + last[0] * 60 + last[1]
-    minutes = -minutes if now[2] in 'SW' else minutes
-    return (minutes + 10800) % 21600 - 10800
-
-
 class LineGuidance:
     """Aims at a point on the line a fixed time ahead, and banks for the circle that leads there."""
 

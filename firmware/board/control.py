@@ -63,15 +63,9 @@ class EnergyHold:
     CATCH_UP = 1.1  # Times the largest climb rate, or the aircraft would stay behind for the whole climb.
 
     def __init__(self, config):
-        self.set_gains(config.KP, config.KI, config.KD)
-        self.min_throttle = config.MIN_THROTTLE
-        self.elevator_gain = config.ELEVATOR_PER_PATH_ERROR
-        self.trim_rate = config.ELEVATOR_TRIM_RATE
-        self.max_elevator = config.MAX_ELEVATOR
-        self.error_gain = config.ERROR_GAIN
-        self.trade_seconds = config.TRADE_SECONDS
         self._speed_ref = Reference(config.ERROR_GAIN, config.MAX_ACCELERATION)
         self._height_ref = Reference(config.ERROR_GAIN, config.MAX_CLIMB)
+        self.configure(config)
         self.engaged = False
         self.target_kt = config.TARGET_SPEED_KT
         self.target_m = None
@@ -79,14 +73,25 @@ class EnergyHold:
         self.elevator = 0.0
         self._integral = 0.0
         self._trim = 0.0
+        self.low_speed = False
         self._trade = 0.0  # From 0, only height, to 1, speed counts as much.
         self._last_speed = 0.0
         self._last_altitude = 0.0
         self._elapsed = 0.0
 
-    def set_gains(self, kp, ki, kd):
-        """Throttle per knot of energy error, per knot and second, and per knot per second."""
-        self.kp, self.ki, self.kd = kp, ki, kd
+    def configure(self, config):
+        """Takes over the settings, also in flight. The targets and the current controls stay."""
+        self.kp, self.ki, self.kd = config.KP, config.KI, config.KD
+        self.min_throttle = config.MIN_THROTTLE
+        self.min_airspeed_kt = config.MIN_AIRSPEED_KT
+        self.elevator_gain = config.ELEVATOR_PER_PATH_ERROR
+        self.trim_rate = config.ELEVATOR_TRIM_RATE
+        self.max_elevator = config.MAX_ELEVATOR
+        self.error_gain = config.ERROR_GAIN
+        self.trade_seconds = config.TRADE_SECONDS
+        self._speed_ref.gain = self._height_ref.gain = config.ERROR_GAIN
+        self._speed_ref.max_rate = config.MAX_ACCELERATION
+        self._height_ref.max_rate = config.MAX_CLIMB
 
     def engage(self, speed_kt, altitude_m, target_kt=None, target_m=None):
         """Holds the targets, or the current speed and height, starting from the last throttle and trim."""
@@ -100,21 +105,27 @@ class EnergyHold:
         self.elevator = self._trim
         self._elapsed = 0.0
         self._trade = 0.0
+        self.low_speed = False
         self.engaged = True
 
     def release(self):
         """Leaves the throttle where it is and the elevator where it keeps the aircraft level."""
         self.engaged = False
+        self.low_speed = False
         self.elevator = self._trim
 
-    def update(self, speed_kt, altitude_m, dt):
-        """Sets throttle and elevator from new flight data, dt seconds after the last."""
+    def update(self, speed_kt, altitude_m, dt, airspeed_kt=None):
+        """Sets throttle and elevator from new flight data, dt seconds after the last.
+
+        The speed is held over the ground. The airspeed only guards against flying too slowly.
+        """
         self._elapsed += dt
 
         if not self.engaged or self._elapsed < self.MIN_STEP:
             return
 
         dt, self._elapsed = self._elapsed, 0.0
+        missing = self._missing_airspeed(airspeed_kt)
         speed = speed_kt * MS_PER_KNOT
         self._speed_ref.update(self.target_kt * MS_PER_KNOT, speed, dt)
         self._height_ref.update(self.target_m, altitude_m, dt)
@@ -143,8 +154,31 @@ class EnergyHold:
         # The climb rate to give up for speed, but never more than all of it.
         given = self._trade * (speed_rate_error + self.error_gain * speed_error) / per_metre
         given = min(max(given, min(wanted, 0)), max(wanted, 0))
+
+        if self.low_speed:
+            self.throttle = 1.0
+            # Descend faster the more speed is missing. The height returns once there is speed for it.
+            wanted, given = min(wanted, 0) - self._height_ref.max_rate * missing, 0
+            wanted = max(wanted, -fastest)
+            self._height_ref.start(altitude_m)
+
         # As an angle, because the same climb rate needs a steeper path at a lower speed.
         self._set_elevator(degrees((wanted - given - climb) / speed), dt)
+
+    def _missing_airspeed(self, airspeed_kt):
+        """From 0, fast enough, to 1, at the lowest airspeed or below it."""
+        lowest = self.min_airspeed_kt
+
+        if airspeed_kt is None or not lowest:
+            self.low_speed = False
+            return 0
+
+        if airspeed_kt < lowest:
+            self.low_speed = True
+        elif airspeed_kt >= 1.1 * lowest:
+            self.low_speed = False
+
+        return min(1, max(0, (1.1 * lowest - airspeed_kt) / (0.1 * lowest)))
 
     def _set_throttle(self, error_kt, rate_error_kt, dt):
         """Returns True when the throttle is at a limit and can't correct the error."""

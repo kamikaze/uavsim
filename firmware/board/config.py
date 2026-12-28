@@ -10,7 +10,7 @@ OLED_REFRESH_MS = 100
 # LSM303 compass on I2C bus 2 (SCL=Y9, SDA=Y10). The board also works without it.
 IMU_I2C_BUS = 2
 
-# Drop position and speed sentences that have a wrong NMEA checksum.
+# Drop sentences that have a wrong or no NMEA checksum.
 VERIFY_CHECKSUM = True
 
 # Speed and height hold work together (total energy control): the throttle corrects both errors, and the
@@ -19,13 +19,16 @@ VERIFY_CHECKSUM = True
 # A height in the route comes before TARGET_ALTITUDE_M.
 TARGET_SPEED_KT = 500
 TARGET_ALTITUDE_M = None
-# Throttle per knot of energy error, per knot and second, and per knot per second. The map's PID panel
-# replaces these. With the height right, the energy error is the speed error.
+# Throttle per knot of energy error, per knot and second, and per knot per second.
+# With the height right, the energy error is the speed error.
 KP = 0.05
 KI = 0.002
 KD = 0.02
 MIN_THROTTLE = 0.2
-# The bridge does not report the throttle position, so the throttle starts from this value.
+# Below this airspeed the board gives up height for speed, with full throttle, until the aircraft is a tenth
+# faster. Set it above the stall speed of your aircraft. 0 switches this protection off.
+MIN_AIRSPEED_KT = 180
+# The app does not send the throttle position, so the throttle starts from this value.
 INITIAL_THROTTLE = 0.6
 # How fast errors of speed and height are corrected, per second.
 ERROR_GAIN = 0.1
@@ -63,10 +66,11 @@ MAX_BANK = 25
 AILERON_PER_BANK_ERROR = 0.003
 MAX_AILERON = 0.3
 
-# Each command takes FlightGear about 60 ms, and telemetry shares that connection.
-THROTTLE_INTERVAL_MS = 600
-AILERON_INTERVAL_MS = 200
-ELEVATOR_INTERVAL_MS = 200
+THROTTLE_INTERVAL_MS = 200
+AILERON_INTERVAL_MS = 100
+ELEVATOR_INTERVAL_MS = 100
+# How often the app hears what the board is doing.
+STATE_INTERVAL_MS = 500
 # Release the holds when position, speed or attitude has not arrived for this long.
 TELEMETRY_TIMEOUT_MS = 2000
 

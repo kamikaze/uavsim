@@ -1,6 +1,10 @@
-# Commands from the board
+# Lines between the app and the board
 
-The board controls the aircraft by sending text lines over the USB serial port. Each line sets one control:
+The app and the board send each other text lines over the USB serial port. Install both from the same version.
+
+## Commands from the board
+
+The board controls the aircraft with short lines. Each line sets one control:
 
 ```
 <id>,<value>\n
@@ -21,6 +25,38 @@ For example, `3,0.250` moves the ailerons a quarter of the way to the right, and
 - A line with an unknown id, or with a value that is not a finite number, is skipped.
 - A control keeps its last value until a new one arrives. Send 0 to centre a surface when a hold is switched off.
 - A value equal to the last one sent for that control is not sent to FlightGear again.
+
+## Sentences
+
+All other lines are sentences in the NMEA 0183 form, `$NAME,field,...*checksum`. The checksum is the XOR of all bytes between
+`$` and `*`, as two hexadecimal digits. A line with a wrong checksum is dropped. An empty field means no value.
+
+Flight data, from the app to the board, 20 times per second:
+
+| Sentence | Fields |
+| --- | --- |
+| `GPGGA`, `GPRMC` | Position, height above sea level, time, speed over the ground and course, as from a GPS receiver |
+| `EXAIR` | Airspeed in knots |
+| `EXINJ` | Heading, roll, pitch, yaw in degrees, `NA`. The board acts on a set when this last sentence arrives |
+
+Requests from the app:
+
+| Sentence | Fields | Answer |
+| --- | --- | --- |
+| `EXGET` | None | One `EXPAR` for each setting and one `EXWPT` for each waypoint |
+| `EXSET` | Name, value | `EXPAR` with the value that now applies, which is the old one if the board refused the new one |
+| `EXWPT` | Number from 1, count, latitude, longitude, height in metres | The whole new route as `EXWPT` lines, once every waypoint has arrived in order |
+
+Reports from the board:
+
+| Sentence | Fields |
+| --- | --- |
+| `EXSTA` | Holds on (0 or 1), too slow (0 or 1), target speed in knots, target height in metres, target bank in degrees, next waypoint, number of waypoints, throttle, elevator. Twice per second while flight data arrives |
+| `EXPAR` | Name, value, lowest, highest, whether it may be empty (0 or 1), value in `config.py` |
+| `EXWPT` | As above |
+
+The app writes and reads these in `src/uavsim/nmea.py` and `src/uavsim/board.py`, the board in `firmware/board/link.py`. The
+settings and their limits are in `firmware/board/parameters.py`.
 
 ## Starting FlightGear
 
@@ -43,14 +79,8 @@ The first start asks to download the base data files, about 2 GB. Press Download
 
 If you start FlightGear from its launcher, add the `--telnet` option under Settings, Additional Settings.
 
-These are times measured with FlightGear 2024.1.8 at about 30 frames per second:
-
-| | `--telnet=5901` | `--telnet=foo,bar,100,foo,5901,bar` |
-| --- | --- | --- |
-| One telemetry read | 1.4 s | 0.23 s |
-| One command | 0.4 s | 0.07 s |
-
-Telemetry and commands share one connection, so a command can also wait for a telemetry read to finish.
+With this option the app gets 20 sets of flight data per second, each about 0.05 s old, measured with FlightGear 2024.1.8 at
+78 frames per second. FlightGear answers at most once per frame, so a low frame rate makes the data older.
 
 ## Aircraft differences
 
