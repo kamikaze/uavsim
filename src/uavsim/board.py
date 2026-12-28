@@ -9,7 +9,7 @@ from uavsim.sensors import NAMES
 MAX_WAYPOINTS = 50
 METRES_PER_DEGREE = 111195
 # Of the lines and messages between the app and the board. Both have to be the same.
-VERSION = 1
+VERSION = 2
 
 # Which runway of the flight plan a sentence is about
 DEPARTURE = 'D'

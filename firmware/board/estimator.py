@@ -50,6 +50,7 @@ class FlightState:
         self.course = None  # Direction of movement. It differs from the heading in a crosswind.
         self.airspeed_kt = None
         self.height_m = None  # Above the ground, not above sea level
+        self.too_high = False  # True when the sensor for it works, but the ground is out of its reach
         self.heading = None
         self.roll = None
         self.pitch = None

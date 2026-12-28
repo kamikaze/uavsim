@@ -76,7 +76,7 @@ class App:
         now = self.ticks_ms()
         self._receive(now)
         self._flown += self.sensors.poll(now)
-        self.link_ok = self.sensors.recent(sensors.GPS, now)
+        self.link_ok = self.sensors.recent(sensors.GPS, now) or self.sensors.recent(sensors.EXACT, now)
 
         if self.pilot.on and not self._can_hold(now):
             self._release()
@@ -124,6 +124,9 @@ class App:
         kind, number, data = message
         if kind == link.PAUSED:
             self.sensors.wait(now)
+        elif kind == link.EXACT:
+            if self.config.CONTROLS == 'app':  # Never on a real aircraft
+                self.sensors.exact(data, now)
         elif kind < len(sensors.NAMES) and sensors.NAMES[kind] in self.boxes:
             self.boxes[sensors.NAMES[kind]].put(number, data)
 
@@ -230,8 +233,7 @@ class App:
 
     def _can_hold(self, now):
         """True while position, speed and attitude are known."""
-        s = self.sensors
-        return s.estimator.ready and s.recent(sensors.IMU, now) and s.recent(sensors.GPS, now)
+        return self.sensors.ready(now)
 
     def _release(self):
         """Hands the aircraft over. The controls keep their last position, so this sets the final ones."""

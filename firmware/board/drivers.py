@@ -3,9 +3,11 @@
 main.py loads this only when config.py asks for real hardware.
 """
 
+import struct
 import time
 
 import pyb
+from gps import checksum
 from machine import I2C, SPI, UART, Pin
 from sensors import AIRSPEED, BAROMETER, COMPASS, GPS, HEIGHT, IMU
 
@@ -78,11 +80,24 @@ class Timed:
 
 
 class Receiver:
-    """A GPS receiver on a serial port. Set it to 10 fixes per second and a matching speed of the port."""
+    """An ATGM336H on a serial port. It starts with 9600 baud and one fix per second, so it is set up first."""
+
+    BAUDS = (4800, 9600, 19200, 38400, 57600, 115200)
+    START_BAUD = 9600
 
     def __init__(self, config):
+        # If only the board has started again, the receiver has the fast speed already and does not understand this.
+        self._uart = UART(config.GPS_UART, self.START_BAUD, timeout=0, rxbuf=512)
+        self._send('PCAS01,{}'.format(self.BAUDS.index(config.GPS_BAUD)))
+        time.sleep_ms(100)
         self._uart = UART(config.GPS_UART, config.GPS_BAUD, timeout=0, rxbuf=512)
+        self._send('PCAS03,1,0,0,0,1,0,0,0')  # Only GGA and RMC
+        self._send('PCAS02,100')  # A fix every 100 ms
         self._rest = b''
+
+    def _send(self, body):
+        body = body.encode()
+        self._uart.write(b'$' + body + '*{:02X}\r\n'.format(checksum(body)).encode())
 
     def take(self):
         if b'\n' not in self._rest:
@@ -94,6 +109,18 @@ class Receiver:
 
         self._rest = rest
         return line.strip()
+
+
+def barometer(i2c):
+    """BMP280 with its own numbers, 25 samples per second, low-pass filter."""
+    address = 0x76
+
+    if i2c.readfrom_mem(address, 0xD0, 1)[0] not in (0x58, 0x60):  # 0x60 is a BME280, which also works.
+        raise OSError('No BMP280')
+
+    found = Timed(i2c, address, 40, ((0xF5, 0x08), (0xF4, 0x53)), 0xF7, 6)
+    found.numbers = struct.unpack('<HhhHhhhhhhhh', i2c.readfrom_mem(address, 0x88, 24))
+    return found
 
 
 def sources(config, names):
@@ -110,13 +137,13 @@ def sources(config, names):
             i2c = i2c or I2C(config.I2C_BUS, freq=400_000)
             if name == COMPASS:  # 15 samples per second, 1.3 gauss, all the time
                 found[name] = Timed(i2c, 0x1E, 67, ((0x00, 0x10), (0x01, 0x20), (0x02, 0x00)), 0x03, 6)
-            elif name == BAROMETER:  # 25 samples per second, low-pass filter, whole values only
-                found[name] = Timed(i2c, 0x5C, 40, ((0x10, 0x3A),), 0x28, 3)
+            elif name == BAROMETER:
+                found[name] = barometer(i2c)
             elif name == AIRSPEED:
                 found[name] = Timed(i2c, 0x28, 50, size=4)
             elif name == HEIGHT:
-                found[name] = Timed(i2c, 0x66, 50, register=0x00, size=2)
-                i2c.readfrom_mem(0x66, 0x00, 2)
+                found[name] = Timed(i2c, 0x10, 50, register=0x00, size=4)  # Pin 5 of the TF-Luna has to be grounded.
+                i2c.readfrom_mem(0x10, 0x00, 4)
 
     return found
 

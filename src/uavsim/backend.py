@@ -70,6 +70,7 @@ class Backend(QObject):
         self._runways: dict[str, Runway | None] = {}
         self._sensors = dict.fromkeys(NAMES, WORKING)
         self._sensor_errors = 1.0
+        self._exact = True
         self._version: Version | None = None
         self._check = {}
         self._delay = 0.0
@@ -144,6 +145,9 @@ class Backend(QObject):
     def _get_sensor_errors(self) -> float:
         return self._sensor_errors
 
+    def _get_exact(self) -> bool:
+        return self._exact
+
     def _get_check(self) -> dict:
         return self._check if self._heard() else {}
 
@@ -163,6 +167,7 @@ class Backend(QObject):
     playing = Property(bool, _get_playing, notify=scenarios_changed)
     sensors = Property('QVariantList', _get_sensors, notify=sensors_changed)
     sensor_errors = Property(float, _get_sensor_errors, notify=scenarios_changed)
+    exact = Property(bool, _get_exact, notify=scenarios_changed)
     check = Property('QVariantMap', _get_check, notify=check_changed)
     delay = Property(float, _get_delay, notify=scenarios_changed)
 
@@ -269,6 +274,9 @@ class Backend(QObject):
             case {'action': 'sensor_errors', 'scale': scale}:
                 self._sensor_errors = scale
                 self.scenarios_changed.emit()
+            case {'action': 'exact', 'on': on}:
+                self._exact = on
+                self.scenarios_changed.emit()
             case {'action': 'delay', 'seconds': seconds}:
                 self._delay = seconds
                 self.scenarios_changed.emit()
@@ -360,6 +368,7 @@ class Backend(QObject):
             *({'action': 'sensor', 'name': name, 'condition': condition} for name, condition in self._sensors.items()),
             {'action': 'sensor_errors', 'scale': self._sensor_errors},
             {'action': 'delay', 'seconds': self._delay},
+            {'action': 'exact', 'on': self._exact},
         ]
 
     @Slot(str, int)

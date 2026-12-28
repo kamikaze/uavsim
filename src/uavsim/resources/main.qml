@@ -754,6 +754,32 @@ ApplicationWindow {
                         }
 
                         GroupBox {
+                            title: "What the board flies by"
+                            Layout.fillWidth: true
+
+                            ColumnLayout {
+                                anchors.fill: parent
+
+                                ComboBox {
+                                    objectName: "exact"
+                                    Layout.fillWidth: true
+                                    model: ["Exact values from FlightGear", "Simulated sensors"]
+                                    currentIndex: backend.exact ? 0 : 1
+                                    onActivated: {
+                                        backend.act({action: "exact", on: currentIndex === 0})
+                                        currentIndex = Qt.binding(() => backend.exact ? 0 : 1)
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    text: backend.exact ? "The most precise flight. Sensor faults and errors have no effect."
+                                                        : "Like a real aircraft with inexpensive sensors."
+                                }
+                            }
+                        }
+
+                        GroupBox {
                             title: "Faults"
                             Layout.fillWidth: true
 

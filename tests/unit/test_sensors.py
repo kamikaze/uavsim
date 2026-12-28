@@ -4,6 +4,7 @@ import math
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +17,7 @@ import gps as board_gps
 import link as board_link
 import sensors as board_sensors
 
-AROUND = Surroundings(3000, 50, 701.1, -4.5, 250, 9, 72)
+AROUND = Surroundings(3000, 3, 701.1, -4.5, 250, 9, 72)
 STANDING = Motion(0, 56.5, 21, 3000, (0, 0, 0), 0, 0, 0)
 AXES = (1, -2, -3)
 
@@ -81,9 +82,11 @@ def test_board_reads_the_same_values(suite):
     assert math.degrees(math.atan2(y, x)) == pytest.approx(9, abs=0.7)
     assert math.degrees(math.atan2(z, math.hypot(x, y))) == pytest.approx(72, abs=0.5)
 
-    assert board_sensors.pressure(found[BAROMETER][-1]) == pytest.approx(701.1, abs=0.02)
+    assert board_sensors.pressure(found[BAROMETER][-1], board_sensors.SIMULATED_BMP280) == pytest.approx(
+        701.1, abs=0.02
+    )
     assert board_sensors.airspeed(board_sensors.pitot_pressure(found[AIRSPEED][-1], 5)) == pytest.approx(250, abs=1)
-    assert board_sensors.ground_distance(found[HEIGHT][-1], 100) == pytest.approx(50, abs=0.05)
+    assert board_sensors.ground_distance(found[HEIGHT][-1], 8) == pytest.approx(3, abs=0.05)
 
 
 def test_gps_is_a_little_late(suite):
@@ -133,9 +136,9 @@ def test_silent_and_frozen_sensors(suite):
 
 
 def test_ground_out_of_reach_of_the_laser(suite):
-    suite.set_surroundings(replace(AROUND, height_m=500))
+    suite.set_surroundings(replace(AROUND, height_m=6))
 
-    assert board_sensors.ground_distance(fly(suite, 1)[HEIGHT][-1], 100) is None
+    assert board_sensors.ground_distance(fly(suite, 1)[HEIGHT][-1], 8) is None
 
 
 def test_moved_aircraft_is_not_felt_as_an_acceleration(suite):
@@ -157,7 +160,9 @@ def test_app_and_board_use_the_same_messages():
     assert board_link.pack(3, 300, b'abc') == wire.pack(3, 300, b'abc')
     assert wire.unpack(board_link.pack(3, 300, b'abc')) == (3, 44, b'abc')
     assert (board_link.CONTROLS, board_link.PAUSED) == (wire.CONTROLS, wire.PAUSED)
+    assert board_link.EXACT == wire.EXACT
     assert board_sensors.NAMES == sensors.NAMES
+    assert board_sensors.SIMULATED_BMP280 == sensors.Barometer.NUMBERS
 
     class Controls:
         throttle, aileron, elevator, rudder = 1.0, -0.25, 0.5, 0.0
@@ -178,8 +183,33 @@ def test_messages_in_words(suite):
         'field 0.',
         'baro 5: 701.',
         ' Pa, -4 C',
-        'height 5: 50.0',
+        'height 5: 3.0',
         '$EXGET*4B',
         'damaged',
     ):
         assert part in text
+
+
+def test_board_understands_the_exact_values(monkeypatch):
+    monkeypatch.setattr(board_sensors, 'time', SimpleNamespace(ticks_diff=lambda a, b: a - b))
+    moving = replace(STANDING, latitude=-1.25, longitude=-0.5, velocity=(100, 0, 2), roll=0.1, heading=-math.pi / 2)
+    config = SimpleNamespace(SENSORS=dict.fromkeys(sensors.NAMES, 'app'), GPS_DELAY_MS=120, TELEMETRY_TIMEOUT_MS=2000)
+    program = board_sensors.Sensors(config, {name: board_sensors.Mailbox() for name in sensors.NAMES})
+    program.exact(wire.exact(moving, AROUND), 0)
+    program.update_state(0)
+    state = program.state
+
+    assert state.lat == (1, pytest.approx(15), 'S')
+    assert state.lon == (0, pytest.approx(30), 'W')
+    assert (state.altitude_m, state.climb, state.height_m) == (3000, -2, 3)
+    assert (state.roll, state.heading) == (pytest.approx(math.degrees(0.1)), pytest.approx(270))
+    assert (state.speed_kt, state.airspeed_kt) == (pytest.approx(194.384, abs=0.01), 250)
+
+    program.exact(wire.exact(moving, replace(AROUND, height_m=None)), 0)
+    program.update_state(0)
+    assert state.height_m is None
+    assert 'heading 270.0' in wire.describe(wire.pack(wire.EXACT, 1, wire.exact(moving, AROUND)))
+
+
+def test_barometer_agrees_with_the_example_in_the_data_sheet():
+    assert sensors.Barometer.pressure(415148, 519888) == pytest.approx(1006.5327, abs=1e-3)

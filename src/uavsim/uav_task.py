@@ -28,6 +28,8 @@ ASK_INTERVAL = 2
 CHECK_INTERVAL = 0.5
 # How often to tell the board that the simulator is paused.
 PAUSED_INTERVAL = 0.5
+# FlightGear can be faster than the board needs. In seconds of the simulator.
+EXACT_INTERVAL = 0.019
 # A line without an end this long is not from the board's program.
 LONGEST_LINE = 4096
 # Every line in both directions goes to this file. python -m uavsim.wire makes it readable.
@@ -200,7 +202,11 @@ class SimulatedSensors:
         self._numbers = dict.fromkeys(sensors.NAMES, 0)
         self._sent_at = {}  # When each motion message was sent, by its number
         self._paused_at = 0.0
+        self._exact_at = -math.inf  # In the simulator
+        self._exact_number = 0
         self.names: tuple[str, ...] = ()  # The ones that the board wants. The others are real.
+        self.wanted = False  # True once the board has said which
+        self.exact = True  # Send the true motion as well, and the board flies by it
         self.delay = 0.0
         self.motion: Motion | None = None
         self.surroundings: Surroundings | None = None
@@ -216,6 +222,8 @@ class SimulatedSensors:
                 self._suite.conditions[name] = condition
             case {'action': 'sensor_errors', 'scale': scale}:
                 self._suite.errors.scale = max(0.0, float(scale))
+            case {'action': 'exact', 'on': on}:
+                self.exact = bool(on)
             case {'action': 'delay', 'seconds': seconds}:
                 self.delay = max(0.0, float(seconds))
 
@@ -228,13 +236,19 @@ class SimulatedSensors:
 
         self._suite.set_surroundings(self.surroundings)
 
-        if telemetry.get('paused') and self.names and now - self._paused_at >= PAUSED_INTERVAL:
+        if telemetry.get('paused') and self.wanted and now - self._paused_at >= PAUSED_INTERVAL:
             self._paused_at = now
             self._link.write(wire.pack(wire.PAUSED, 0))
 
     def add_motion(self, motion: Motion, now: float) -> None:
         self.motion = motion
         lines = []
+
+        if self.wanted and self.exact and self.surroundings and abs(motion.time - self._exact_at) >= EXACT_INTERVAL:
+            self._exact_at = motion.time
+            self._exact_number = (self._exact_number + 1) & 255
+            # First, so that the board has it when the motion sensor starts the next control step.
+            lines.append(wire.pack(wire.EXACT, self._exact_number, wire.exact(motion, self.surroundings)))
 
         for name, data in self._suite.add(motion):
             if name not in self.names:
@@ -261,7 +275,7 @@ class SimulatedSensors:
 
     def seconds_since(self, number: int, now: float) -> float | None:
         """How long ago the motion message with this number was made."""
-        sent_at = self._sent_at.get(number)
+        sent_at = self._sent_at.pop(number, None)
 
         return None if sent_at is None else now - sent_at
 
@@ -280,7 +294,7 @@ class Board:
         """Another board, or the same one again."""
         self.answered = False
         self._version_known = False
-        self._simulated.names = ()
+        self._simulated.names, self._simulated.wanted = (), False
         self._number = None  # Of the last controls
         self._lost = 0
         self._delay_ms = None
@@ -337,10 +351,10 @@ class Board:
         self._version_known = True
 
         if version.number == board.VERSION:
-            self._simulated.names = version.simulated
+            self._simulated.names, self._simulated.wanted = version.simulated, True
             return
 
-        self._simulated.names = ()
+        self._simulated.names, self._simulated.wanted = (), False
         text = 'The program on the board has another version than this app. Copy the files in firmware/board to it.'
         logger.warning(text)
         bus.publish('board.report', board.Message(text))

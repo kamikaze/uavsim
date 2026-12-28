@@ -303,12 +303,14 @@ class Compass:
 
 
 class Barometer:
-    """LPS22HB. The wind around the aircraft disturbs it more than its own noise of 0.0075 hPa."""
+    """BMP280 with a low-pass filter. The wind around the aircraft disturbs it more than its own noise of 1.3 Pa."""
 
     rate = 25
     delay = 0.0
+    # Every chip has other numbers inside. These are the example in the data sheet, and the board knows them.
+    NUMBERS = (27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000)
     OFFSET = 0.3  # hPa, about 2.5 m
-    NOISE = 0.02
+    NOISE = 0.024
 
     def __init__(self, errors: Errors):
         self._errors = errors
@@ -317,12 +319,51 @@ class Barometer:
     def restart(self) -> None:
         pass
 
+    @staticmethod
+    def counts(data: bytes) -> tuple[int, int]:
+        return int.from_bytes(data[:3]) >> 4, int.from_bytes(data[3:]) >> 4
+
+    @classmethod
+    def _fine(cls, warm: int) -> float:
+        t1, t2, t3 = cls.NUMBERS[:3]
+        a = warm / 131072 - t1 / 8192
+
+        return (warm / 16384 - t1 / 1024) * t2 + a * a * t3
+
+    @classmethod
+    def pressure(cls, count: int, warm: int) -> float:
+        """hPa. The formula in the data sheet."""
+        p1, p2, p3, p4, p5, p6, p7, p8, p9 = cls.NUMBERS[3:]
+        x = cls._fine(warm) / 2 - 64000
+        y = (x * x * p6 / 32768 + x * p5 * 2) / 4 + p4 * 65536
+        z = (1 + (p3 * x * x / 524288 + p2 * x) / 524288 / 32768) * p1
+        p = (1048576 - count - y / 4096) * 6250 / z
+
+        return (p + (p9 * p * p / 2147483648 + p * p8 / 32768 + p7) / 16) / 100
+
+    @staticmethod
+    def _find(value: float, function: Callable[[int], float]) -> int:
+        """The 20 bit number for which a function that grows with it comes closest to the value."""
+        low, high = 0, (1 << 20) - 1
+
+        while low < high:
+            middle = (low + high) // 2
+            if function(middle) < value:
+                low = middle + 1
+            else:
+                high = middle
+
+        return low
+
     def sample(self, now: Moment, around: Surroundings) -> bytes:
         climbed = now.altitude_m - around.altitude_m
         true = around.pressure_hpa * math.exp(-0.0341632 * climbed / (around.temperature_c + 273.15))
         hpa = true + self._errors.scale * self._offset + self._errors.noise(self.NOISE)
+        celsius = min(85, max(-40, around.temperature_c))
+        warm = self._find(celsius * 5120, self._fine)
+        count = self._find(-hpa, lambda count: -self.pressure(count, warm))
 
-        return min(0x7FFFFF, max(0, round(hpa * 4096))).to_bytes(3, 'little')
+        return (count << 4).to_bytes(3) + (warm << 4).to_bytes(3)
 
 
 class Pitot:
@@ -355,14 +396,19 @@ class Pitot:
 
 
 class Laser:
-    """LightWare SF11/C, pointing down through the floor. It sees nothing beyond 100 m."""
+    """Benewake TF-Luna, pointing down through the floor.
+
+    The data sheet says 8 m over a white floor and 2.5 m over a black one. A runway is dark, so this is a guess between
+    them.
+    """
 
     rate = 20
     delay = 0.0
-    RANGE_M = 100
-    OFFSET = 0.03
-    NOISE = 0.04
-    NOTHING = 13000
+    RANGE_M = 4
+    CLOSEST_M = 0.2
+    OFFSET = 0.02
+    NOISE = 0.02
+    WEAK = 100  # Less light than this, and the chip gives no distance.
 
     def __init__(self, errors: Errors):
         self._errors = errors
@@ -373,28 +419,27 @@ class Laser:
 
     def sample(self, now: Moment, around: Surroundings) -> bytes:
         upright = _into_aircraft(now.attitude, (0, 0, 1))[2]
-        centimetres = self.NOTHING
 
-        if around.height_m is not None and upright > 0.2:
-            distance = (around.height_m + now.altitude_m - around.altitude_m) / upright
-            distance += self._errors.scale * self._offset + self._errors.noise(self.NOISE)
+        if around.height_m is None or upright < 0.2:
+            return struct.pack('<HH', 0, 0)
 
-            if distance < self.RANGE_M:
-                centimetres = max(1, round(distance * 100))
+        distance = max(self.CLOSEST_M, (around.height_m + now.altitude_m - around.altitude_m) / upright)
+        light = min(30000, round(self.WEAK * (self.RANGE_M / distance) ** 2))
+        distance += self._errors.scale * self._offset + self._errors.noise(self.NOISE)
 
-        return struct.pack('>H', centimetres)
+        return struct.pack('<HH', max(0, round(distance * 100)) if light >= self.WEAK else 0, light)
 
 
 class Receiver:
-    """A GPS receiver such as the u-blox M10: 10 fixes per second, each a little old when it arrives."""
+    """ATGM336H: 10 fixes per second, each a little old when it arrives."""
 
     rate = 10
     delay = 0.12
-    POSITION = 1.2  # Metres, to the north and to the east
-    HEIGHT = 2.0
+    POSITION = 2.0  # Metres, to the north and to the east
+    HEIGHT = 3.5
     WANDER_SECONDS = 200
     POSITION_NOISE = 0.05
-    SPEED_NOISE = 0.05  # m/s
+    SPEED_NOISE = 0.07  # m/s
 
     def __init__(self, errors: Errors, clock: Callable[[], datetime]):
         self._errors = errors

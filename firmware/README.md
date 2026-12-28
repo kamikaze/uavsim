@@ -5,7 +5,7 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 MicroPython release. They were tested against v1.29.0.
 
 The board reads its sensors, works out the attitude and position of the aircraft, and shows them on the OLED. The desktop app
-can simulate any of the sensors. The board can also
+can simulate any of the sensors, or send the exact values from FlightGear instead. The board can also
 fly the aircraft from runway to runway: take off, follow a route of waypoints, and land.
 
 ## Wiring
@@ -14,8 +14,8 @@ fly the aircraft from runway to runway: take off, follow a route of waypoints, a
 | --- | --- |
 | SSD1322 OLED, 256x64, 4-wire SPI | SCK Y6, MOSI Y8, DC Y2, RES Y1, CS Y5 |
 | ICM-42688-P gyroscope and accelerometer, SPI | SCK X6, MISO X7, MOSI X8, CS X5 |
-| LSM303DLHC compass, LPS22HB barometer, MS4525DO pitot sensor, LightWare SF11/C laser, I2C | SCL Y9, SDA Y10 |
-| GPS receiver, serial port | TX of the board X1, RX X2 |
+| LSM303DLHC compass, BMP280 barometer, MS4525DO pitot sensor, Benewake TF-Luna laser, I2C | SCL Y9, SDA Y10. Also connect pin 5 of the laser to ground, which selects I2C |
+| ATGM336H GPS receiver, serial port | TX of the board X1, RX X2 |
 | Servos: throttle, aileron, elevator, rudder | X3, X4, X9, X10 |
 
 Only the OLED is needed while the app simulates the sensors. Change the pins in `board/config.py`.
@@ -26,14 +26,20 @@ Only the OLED is needed while the app simulates the sensors. Change the pins in 
 (`'board'`). They can be mixed: for example a real compass with everything else simulated. Nothing else changes, because the app
 sends the same bytes as the chip. `CONTROLS` does the same for the simulator and real servos.
 
-| Sensor | Chip | Used for |
-| --- | --- | --- |
-| `imu` | ICM-42688-P | Attitude, and the motion between two GPS positions. The autopilot needs it |
-| `compass` | LSM303DLHC | Heading |
-| `baro` | LPS22HB | Height, which GPS measures less steadily |
-| `airspeed` | MS4525DO, 5 psi | Speed through the air. When it fails, the speed over the ground replaces it |
-| `height` | LightWare SF11/C | Height above the ground, below 100 m, for the flare |
-| `gps` | Any receiver with NMEA sentences, 10 per second | Position and speed. The autopilot needs it |
+The app also has a switch, "What the board flies by" in its Experiment tab. With exact values from FlightGear the board does not need
+its sensors and flies as precisely as it can. With real servos it ignores the exact values.
+
+| Sensor | Chip | About | Used for |
+| --- | --- | --- | --- |
+| `imu` | ICM-42688-P | $6 | Attitude, and the motion between two GPS positions. The autopilot needs it |
+| `compass` | LSM303DLHC | A few dollars | Heading |
+| `baro` | BMP280 | $2 | Height, which GPS measures less steadily |
+| `airspeed` | MS4525DO, 5 psi | $58 with the tube | Speed through the air. When it fails, the speed over the ground replaces it |
+| `height` | Benewake TF-Luna | $25 | Height above the ground in the last metres of the landing |
+| `gps` | ATGM336H, 10 positions per second | $11 | Position and speed. The autopilot needs it |
+
+The prices are for a small board with the chip, seen in web shops in December 2026. The pitot sensor is the only one that costs much. The aircraft also
+flies without it, but then it does not notice when the wind takes away its airspeed.
 
 **Only the compass is a decision, the other chips are proposals.** For another chip, change its class in `board/drivers.py`, its
 function in `board/sensors.py`, and the simulated one in `src/uavsim/sensors.py`.
@@ -153,8 +159,10 @@ The values in `config.py` fit the T-38, the jet used for testing. **For another 
 `APPROACH_SPEED_KT`, `GEAR_SPEED_KT`, `LIFT_OFF_M` and `MIN_AIRSPEED_KT`.** With JSBSim's T-38 model, the landings worked with up to 30 kt of
 wind from the side, 25 kt from the front, 10 kt from behind, in turbulence, and with one engine from the climb on.
 
-The height above the ground comes from the laser. Without it the board uses the height above sea level and the elevation of
-the runway. That gives a harder landing.
+The height above the ground comes from the laser. The TF-Luna measures up to 8 m over a white surface but only 2.5 m over a black one, so
+the simulated one sees the runway from 4 m. Until then the board goes by the height above sea level and the elevation of the runway,
+which can be a few metres wrong, and descends slowly enough for that. This makes the landing longer and less soft than with
+exact values. If the aircraft is not down by the middle of the runway, it climbs away and tries again.
 
 ## Installing
 
@@ -176,8 +184,8 @@ mpremote reset
 If the board has older `.py` files with the same names, delete them, because MicroPython prefers those. The version of `mpy-cross` has
 to match the MicroPython release on the board.
 
-Copying the `.py` files without compiling also works, but only just: it needs about 92 KB of memory at the start, and the board has about
-100 KB. The compiled ones need about 80 KB. Both were measured on a computer with a 32-bit build of MicroPython.
+Copying the `.py` files without compiling does not work any more, because the board has about 100 KB of memory and they need up to
+130 KB at the start. The compiled ones need about 84 KB. Both were measured on a computer with a 32-bit build of MicroPython.
 
 Update the app at the same time. The app shows a warning when the versions do not match.
 

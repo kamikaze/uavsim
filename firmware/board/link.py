@@ -12,13 +12,14 @@ from gps import checksum, checksum_ok, finite
 from parameters import OPTIONAL, limits
 
 # The app shows a warning when it was made for another version. Raise it with every change of a line.
-VERSION = 1
+VERSION = 2
 
 MAX_LINE = 200
 
 # Kinds of fast messages. The sensors are in the order of sensors.NAMES.
 CONTROLS = 16
 PAUSED = 32
+EXACT = 33  # The true motion of the aircraft in the simulator
 
 # In $EXRWY
 DEPARTURE = 'D'

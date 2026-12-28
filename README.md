@@ -26,9 +26,10 @@ FlightGear and the board can start, stop and restart at any time. The app connec
 **Monitor.** Flight data, and plots of the last two minutes with the targets of the board as an orange line. Below them is how far the board's own values are off from the true ones in FlightGear, and the delay from its motion sensor to the controls.
 
 **Experiment.** Changes the simulated world while the flight goes on:
+- "What the board flies by" switches between the exact values from FlightGear, for the most precise flight, and [simulated sensors](#simulated-sensors), to see how a real aircraft would fly. It starts with the exact values.
 - Wind and turbulence apply at once and at every height. "FlightGear's weather" gives the weather back to FlightGear.
 - Height and airspeed change at once. Airspeed and engine changes need an aircraft that uses the JSBSim flight model.
-- Faults: each sensor can stop sending (silent) or repeat its last value (frozen), sensor data can be late, and engines can stop. "Sensor errors" makes noise, drift and offsets of all sensors larger, or switches them off with 0.
+- Faults, which matter only with simulated sensors: each sensor can stop sending (silent) or repeat its last value (frozen), sensor data can be late, and engines can stop. "Sensor errors" makes noise, drift and offsets of all sensors larger, or switches them off with 0.
 - Scenarios: press "Record a new scenario", make your changes and save it. Playing it brings back the position, height, heading, speed, wind, board settings and flight plan from the start of the recording, and then repeats your changes at the same times. Switch the autopilot on yourself with the USR button. Scenarios are JSON files in `~/.local/share/uavsim/scenarios`.
 
 **Board.** The settings from the board's `config.py`, with their real values. Changes last until the board restarts. The board refuses values outside its limits.
@@ -44,9 +45,9 @@ Hold USR again at any time to take over yourself. In the air, USR continues with
 The airports are the ones of FlightGear 2024.1, so that the runways match its scenery. They are not for real navigation: some runways have changed since. The elevations of the runway ends come from [OurAirports](https://ourairports.com/data/). To make the list again, run `uv run -m uavsim.airports <apt.dat.gz> <runways.csv>` with `Airports/apt.dat.gz` from FlightGear's data and `runways.csv` from OurAirports.
 
 ## Simulated sensors
-The board never gets the true position or attitude. It gets the bytes of the chips that a real aircraft would have, each at its own rate, and works out the rest itself. [firmware/README.md](firmware/README.md#sensors) lists the chips and says how to replace a simulated one with a real one.
+With "Simulated sensors" chosen, the board does not use the true position or attitude. It gets the bytes of the inexpensive chips that a real aircraft could have, each at its own rate, and works out the rest itself. [firmware/README.md](firmware/README.md#sensors) lists the chips and says how to replace a simulated one with a real one.
 
-- In `src/uavsim/sensors.py` each chip has its noise, offset, drift, delay and range, mostly from its data sheet. Vibration and the iron in the aircraft are guesses.
+- In `src/uavsim/sensors.py` each chip has its noise, offset, drift, delay and range, mostly from its data sheet. Vibration, the iron in the aircraft, and the 4 m at which the laser first sees a runway are guesses.
 - The motion comes from FlightGear with every frame. A steady 60 frames per second or more gives the best result.
 - Not simulated: servos (the controls in FlightGear move at once), the bending of the aircraft, ice or water in the pitot tube, buildings that reflect GPS signals, and a failing power supply.
 

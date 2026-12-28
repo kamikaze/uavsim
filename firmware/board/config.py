@@ -12,9 +12,9 @@ OLED_REFRESH_MS = 100
 SENSORS = {
     'imu': 'app',  # Gyroscope and accelerometer ICM-42688-P, on SPI bus 1 (SCK=X6, MISO=X7, MOSI=X8)
     'compass': 'app',  # LSM303DLHC, on the I2C bus
-    'baro': 'app',  # Barometer LPS22HB, on the I2C bus
+    'baro': 'app',  # Barometer BMP280, on the I2C bus
     'airspeed': 'app',  # Pitot tube with an MS4525DO, on the I2C bus
-    'height': 'app',  # Laser LightWare SF11/C, pointing down, on the I2C bus
+    'height': 'app',  # Laser Benewake TF-Luna, pointing down, on the I2C bus
     'gps': 'app',  # A receiver that sends NMEA sentences, on a serial port
 }
 # Where the controls go: 'app' moves the aircraft in the simulator, 'servos' the real one.
@@ -25,7 +25,7 @@ I2C_BUS = 2  # SCL=Y9, SDA=Y10
 IMU_SPI_BUS = 1
 IMU_CS_PIN = 'X5'
 GPS_UART = 4  # TX=X1, RX=X2
-GPS_BAUD = 9600
+GPS_BAUD = 115200  # The board sets the receiver, an ATGM336H, to this speed.
 # How the real chips are mounted: the axes of the chip that point forward, right and down, from 1 to 3, with a minus
 # for the opposite direction. (1, -2, -3) is a chip with x forward and z up, as the app simulates it.
 IMU_AXES = (1, -2, -3)
@@ -38,8 +38,8 @@ GPS_DELAY_MS = 120
 AIRSPEED_RANGE_PSI = 5
 # What it shows without wind, in Pa. The board measures it too, whenever the aircraft stands still.
 AIRSPEED_ZERO_PA = 0
-# The laser sees nothing further away.
-HEIGHT_RANGE_M = 100
+# The laser sees nothing further away. Over a dark runway it is much less.
+HEIGHT_RANGE_M = 8
 
 # Real controls. For each: pin, timer, channel, pulse length in microseconds in the middle (throttle, gear, flaps and
 # brakes: at 0) and its change up to 1, negative for the other direction. None for a missing control.

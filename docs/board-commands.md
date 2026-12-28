@@ -2,7 +2,7 @@
 
 The app and the board send each other lines over the USB serial port. Install both from the same version.
 
-- Fast data starts with `#`: the sensors that the app simulates, to the board, and the controls, to the app. It is binary.
+- Fast data starts with `#`: the simulated sensors and the exact motion, to the board, and the controls, to the app. It is binary.
 - Settings, flight plans, reports and messages start with `$`. They are text.
 - A simulated GPS receiver sends the same text as a real one.
 
@@ -32,15 +32,34 @@ A message with a wrong checksum is dropped.
 | --- | --- | --- | --- |
 | 0 | Gyroscope and accelerometer, ICM-42688-P | Registers 0x1F to 0x2A: acceleration x, y, z, turn rate x, y, z. 16 bits each, highest byte first | 50 |
 | 1 | Compass, LSM303DLHC | Registers 0x03 to 0x08: field x, z, y. 16 bits each, highest byte first | 15 |
-| 2 | Barometer, LPS22HB | Registers 0x28 to 0x2A: 24 bits, lowest byte first, 4096 per hPa | 25 |
+| 2 | Barometer, BMP280 | Registers 0xF7 to 0xFC: pressure and temperature, 20 bits each, highest byte first | 25 |
 | 3 | Pitot tube, MS4525DO | Its 4 bytes: pressure difference and temperature | 20 |
-| 4 | Laser, LightWare SF11/C | Its 2 bytes: centimetres, highest byte first | 20 |
+| 4 | Laser, Benewake TF-Luna | Registers 0x00 to 0x03: centimetres and strength of the light, 16 bits each, lowest byte first | 20 |
 | 16 | Controls, from the board | See below | 25, at once after a motion message |
 | 32 | The simulator is paused | None | 2 |
+| 33 | Exact motion of the aircraft | See below | Up to 50 |
 
-The data of a sensor is exactly what the real chip gives, so the board reads both with the same code.
+The data of a sensor is exactly what the real chip gives, so the board reads both with the same code. A real BMP280 also has
+calibration numbers of its own. The simulated one uses the example numbers from the data sheet.
 
 The GPS receiver sends `$GNRMC` and `$GNGGA` 10 times per second.
+
+### Exact motion
+
+The app sends it while "Exact values from FlightGear" is chosen, together with the sensors. All numbers have the lowest byte first.
+
+| Bytes | Value |
+| --- | --- |
+| 2 | Time in the simulator in milliseconds, which starts again from 0 after 65535 |
+| 4, 4 | Latitude and longitude in 0.0000001 degrees |
+| 4 | Height above sea level in metres, a float like all that follow |
+| 4, 4, 4 | Speed to the north, to the east and upward in m/s |
+| 4, 4, 4 | Roll, pitch and heading in degrees |
+| 4 | Airspeed in knots |
+| 4 | Height above the ground in metres, or NaN |
+
+The board flies by these values as long as the last ones are at most 0.2 seconds old, and by its sensors otherwise. It follows the
+sensors all the time, so it can change over at once. It ignores this message when it moves real servos.
 
 ### Controls
 
@@ -108,14 +127,14 @@ settings and their limits are in `firmware/board/parameters.py`.
 
 FlightGear answers its telnet port only 5 times per second by default, which is too slow for steering.
 Ask for 100 times per second instead. The second option makes FlightGear send the motion of the aircraft with every frame,
-which the simulated sensors need:
+which the exact values and the simulated sensors need:
 
 ```
 fgfs --telnet=foo,bar,100,foo,5901,bar --generic=socket,out,100,127.0.0.1,5503,udp,insgns-truth
 ```
 
 FlightGear comes with the file for it, so there is nothing to install. Without this option the app uses the flight data from
-telnet, which are 20 values per second. The board can fly with them, but its motion sensor then feels a rougher flight.
+telnet, which are 20 values per second. The board can fly with them, but less precisely.
 
 The app was tested with FlightGear 2024.1.8 from the [official download page](https://www.flightgear.org/download/).
 On Linux that is an AppImage, so make it executable once and run it in place of `fgfs`:

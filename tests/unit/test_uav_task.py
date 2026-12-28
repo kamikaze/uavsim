@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from uavsim import nmea, sensors, uav_task, wire
-from uavsim.board import BoardState, Estimate, Message, Parameter, Version
+from uavsim.board import VERSION, BoardState, Estimate, Message, Parameter, Version
 from uavsim.bus import TopicBus
 from uavsim.nmea import add_checksum
 from uavsim.sensors import Motion, Surroundings
@@ -88,7 +88,7 @@ def as_port(board):
     return SimpleNamespace(device=board.path, vid=0xF055, pid=0x9800)
 
 
-def version(*names, number=1):
+def version(*names, number=VERSION):
     return f'{add_checksum(",".join(("EXVER", str(number), *names)))}\r\n'.encode()
 
 
@@ -162,7 +162,7 @@ async def test_sends_sensors_and_settings_to_a_board_plugged_in_later(bus, ports
         await board.wait_for(b'$GNRMC,')
         await board.wait_for(b'$GNGGA,')
         await board.wait_for(b'$EXSET,KP,0.25*')
-        await board.wait_until(lambda found: {kind for kind, *_ in found} == {0, 1, 2, 3, 4})
+        await board.wait_until(lambda found: {kind for kind, *_ in found} == {0, 1, 2, 3, 4, wire.EXACT})
     numbers = [number for kind, number, _ in messages(board.received) if kind == 0]
     assert numbers == list(range(1, len(numbers) + 1))
     await stop(flight)
@@ -173,12 +173,18 @@ async def test_sends_sensors_and_settings_to_a_board_plugged_in_later(bus, ports
 async def test_real_sensors_are_not_simulated(bus, board):
     task, flight = asyncio.create_task(uav_task.run_uav(board.path)), start_flying(bus)
     await asyncio.sleep(0.05)
+    bus.publish('experiment.action', {'action': 'exact', 'on': False})
+    await asyncio.sleep(0.05)
     board.send(version('baro'))
 
     async with asyncio.timeout(2):
         await board.wait_until(lambda found: len(found) >= 5)
     assert {kind for kind, *_ in messages(board.received)} == {2}
     assert b'$GN' not in board.received
+
+    bus.publish('experiment.action', {'action': 'exact', 'on': True})
+    async with asyncio.timeout(2):
+        await board.wait_until(lambda found: wire.EXACT in {kind for kind, *_ in found})
     await stop(flight)
     await stop(task)
 
@@ -238,12 +244,12 @@ async def test_link_log_can_be_read(bus, board, tmp_path, monkeypatch):
     await asyncio.sleep(0.05)
     board.send(version('height'))
     async with asyncio.timeout(2):
-        await board.wait_for(b'#')
+        await board.wait_until(lambda found: {kind for kind, *_ in found} == {4, wire.EXACT})
     await stop(flight)
     await stop(task)
 
     text = '\n'.join(wire.decode_log((tmp_path / 'log').read_text()))
-    for part in ('> $EXGET', '< $EXVER,1,height', 'height 1: 15.'):
+    for part in ('> $EXGET', '< $EXVER,', 'height 1: 0.00 m, light ', 'exact 1: position 56.5'):
         assert part in text
 
 
@@ -294,10 +300,10 @@ async def test_asks_for_the_settings_until_the_board_answers(bus, board, monkeyp
         await board.wait_for(b'$EXGET*')
 
     board.send(b'$EXPAR,KP,damaged*00\r\n')
-    for body in ('EXVER,1', 'EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01,ROUTE'):
+    for body in (f'EXVER,{VERSION}', 'EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01,ROUTE'):
         board.send(f'{add_checksum(body)}\r\n'.encode())
 
-    assert await asyncio.wait_for(reports.get(), 2) == Version(1, ())
+    assert await asyncio.wait_for(reports.get(), 2) == Version(VERSION, ())
     assert await asyncio.wait_for(reports.get(), 2) == Parameter('KP', 0.05, 0, 1, optional=False, default=0.05)
     assert isinstance(await asyncio.wait_for(reports.get(), 2), BoardState)
     assert controls.empty()

@@ -99,6 +99,19 @@ def nmea_angle(value, digits, halves):
     return '{:0{}d}{:08.5f},{}'.format(whole, digits, (abs(value) - whole) * 60, halves[value < 0])
 
 
+def bmp280(hpa, more=0):
+    """The bytes for this pressure at 25 degrees, with the numbers of the simulated chip."""
+    warm = (519888 << 4).to_bytes(3, 'big')
+    low, high = 0, (1 << 20) - 1
+    while low < high:  # A smaller number is a higher pressure.
+        middle = (low + high) // 2
+        if sensors.pressure((middle << 4).to_bytes(3, 'big') + warm, sensors.SIMULATED_BMP280) > hpa:
+            low = middle + 1
+        else:
+            high = middle
+    return ((low + more) << 4).to_bytes(3, 'big') + warm
+
+
 class Chips:
     """The bytes that the sensors would send. The last bit always moves, like in a real sensor."""
 
@@ -122,8 +135,7 @@ class Chips:
 
     def baro(self, altitude):
         hpa = 1013.25 * (1 - altitude / 44330.8) ** (1 / 0.190263)
-        count = round(hpa * 4096) + self._shake()
-        return bytes((count & 255, count >> 8 & 255, count >> 16))
+        return bmp280(hpa, self._shake())
 
     def airspeed(self, knots, zero_pa=0):
         pascal = 101325 * ((1 + 0.2 * (knots / 661.479) ** 2) ** 3.5 - 1) + zero_pa
@@ -131,7 +143,7 @@ class Chips:
         return struct.pack('>HH', count, 0)
 
     def height(self, metres):
-        return struct.pack('>H', 13000 if metres is None else round(metres * 100))
+        return struct.pack('<HH', 0, 20) if metres is None else struct.pack('<HH', round(metres * 100), 900)
 
 
 def gps_lines(lat, lon, altitude, speed, course, seconds=0.0):
@@ -321,12 +333,16 @@ def test_bytes_of_the_sensors():
     assert sensors.to_aircraft((-2, 1, 3), 5, 6, 7) == [-6, 5, 7]
     field = sensors.to_aircraft((1, -2, -3), *sensors.field(chips.compass((0.1, -0.2, 0.4))))
     assert all(abs(a - b) < 0.003 for a, b in zip(field, (0.1, -0.2, 0.4)))
-    assert abs(sensors.pressure(chips.baro(0)) - 1013.25) < 0.01
+    assert abs(sensors.pressure(chips.baro(0), sensors.SIMULATED_BMP280) - 1013.25) < 0.01
     for knots in (0, 100, 300, 450):
         assert abs(sensors.airspeed(sensors.pitot_pressure(chips.airspeed(knots), 5)) - knots) < (15 if knots == 0 else 1)
     assert sensors.pitot_pressure(b'\x80\x00\x00\x00', 5) is None  # Old data
     assert abs(sensors.ground_distance(chips.height(12.34), 100) - 12.34) < 0.01
     assert sensors.ground_distance(chips.height(None), 100) is None
+    assert sensors.ground_distance(struct.pack('<HH', 500, 65535), 100) is None  # Blinded by the sun
+    # The example in the data sheet of the BMP280
+    example = (415148 << 4).to_bytes(3, 'big') + (519888 << 4).to_bytes(3, 'big')
+    assert abs(sensors.pressure(example, sensors.SIMULATED_BMP280) - 1006.5327) < 0.002
 
 
 def test_mailbox_counts_lost_messages():
@@ -471,8 +487,8 @@ def test_a_sensor_that_repeats_itself_has_failed():
     good = b.app.sensors.faults(b.now)
     b.chips._shake = lambda: 0
     b.run(5000, 400)
-    # The laser sees no ground, so it has no height either.
-    assert good == '000010' and b.app.sensors.faults(b.now) == '111110' and not b.app.pilot.on
+    # The laser says that it sees no ground, again and again, which is right.
+    assert good == '000000' and b.app.sensors.faults(b.now) == '111100' and not b.app.pilot.on
 
 
 def test_bearing_and_turn():
@@ -892,7 +908,7 @@ def test_app_reports_its_state():
     assert abs(float(roll)) < 0.5 and abs(float(pitch)) < 0.5 and abs(turn(float(heading), 90)) < 1
     assert abs(float(altitude) - 3000) < 1 and abs(float(speed) - 400) < 1 and height == ''
     assert abs(float(airspeed) - expected_airspeed(400, 3000)) < 3
-    assert lat[:5] == '5655.' and len(lat) == 11 and lon[:5] == '2359.' and (faults, lost) == ('000010', '0')
+    assert lat[:5] == '5655.' and len(lat) == 11 and lon[:5] == '2359.' and (faults, lost) == ('000000', '0')
     b.engage(400)
     b.run(1000, 400)
     on, _, speed, height = b.reports(b'EXSTA')[-1][:4]
@@ -1444,8 +1460,14 @@ class Spi:
 class I2c:
     """Chips that always answer the same."""
 
-    chips = {0x1E: struct.pack('>3h', 220, 980, 0), 0x5C: (4096 * 900).to_bytes(3, 'little'), 0x66: b'\x05\xdc'}
-    chips[0x28] = struct.pack('>HH', 8192 + 1000, 1000 << 5)
+    chips = {
+        (0x1E, 0x03): struct.pack('>3h', 220, 980, 0),
+        (0x76, 0xD0): b'\x58',
+        (0x76, 0x88): struct.pack('<HhhHhhhhhhhh', *sensors.SIMULATED_BMP280),
+        (0x76, 0xF7): bmp280(900),
+        (0x10, 0x00): struct.pack('<HH', 500, 900),
+        (0x28, None): struct.pack('>HH', 8192 + 1000, 1000 << 5),
+    }
     broken = False
 
     def __init__(self, bus, freq):
@@ -1457,18 +1479,23 @@ class I2c:
     def readfrom_mem(self, address, register, size):
         if I2c.broken:
             raise OSError(5)
-        assert len(self.chips[address]) == size
-        return self.chips[address]
+        data = self.chips[address, register]
+        assert len(data) == size
+        return data
 
     def readfrom(self, address, size):
-        return self.readfrom_mem(address, 0, size)
+        return self.readfrom_mem(address, None, size)
 
 
 class Uart:
     incoming = b''
+    sent = []
 
     def __init__(self, bus, baud, **settings):
-        pass
+        self.baud = baud
+
+    def write(self, data):
+        Uart.sent.append((self.baud, data))
 
     def read(self, size):
         data, Uart.incoming = Uart.incoming[:size], Uart.incoming[size:]
@@ -1521,8 +1548,8 @@ def test_drivers_read_the_real_sensors():
     force, rates = sensors.motion(data[sensors.IMU])
     assert abs(force[2] - GRAVITY) < 0.01 and rates == (0, 0, 0)
     assert found[sensors.IMU].seconds >= 0.06
-    assert abs(sensors.pressure(data[sensors.BAROMETER]) - 900) < 0.01
-    assert sensors.ground_distance(data[sensors.HEIGHT], 100) == 15
+    assert abs(sensors.pressure(data[sensors.BAROMETER], found[sensors.BAROMETER].numbers) - 900) < 0.01
+    assert sensors.ground_distance(data[sensors.HEIGHT], 8) == 5
     assert abs(sensors.field(data[sensors.COMPASS])[0] - 0.2) < 0.01
     assert sensors.pitot_pressure(data[sensors.AIRSPEED], 5) is not None
 
@@ -1531,7 +1558,11 @@ def test_drivers_read_the_real_sensors():
 
 
 def test_driver_of_the_gps_receiver_gives_whole_lines():
+    Uart.sent = []
     receiver = real_hardware().sources(config, [sensors.GPS])[sensors.GPS]
+    bauds, lines = zip(*Uart.sent)
+    assert bauds == (9600, 115200, 115200)
+    assert lines[0].startswith(b'$PCAS01,5*') and lines[2] == with_checksum(b'$PCAS02,100') + b'\r\n'
     Uart.incoming = GGA + b'\r\n' + RMC[:20]
     assert receiver.take() == GGA
     assert receiver.take() is None
@@ -1573,6 +1604,51 @@ def test_real_and_simulated_sensors_work_together():
     I2c.broken = True
     wait(45)
     app.step()  # A loose wire does not stop the program
+
+
+def exact_message(ms, altitude=1234.5, height=float('nan'), south=False):
+    lat = -569236000 if south else 569236000
+    values = (altitude, 100.0, 0.0, -3.0, 5.0, -2.0, 1.0, 210.0, height)
+    return link.pack(link.EXACT, 1, struct.pack('<Hii9f', ms & 0xFFFF, lat, -5000000, *values))
+
+
+def test_exact_values_replace_the_sensors():
+    b = Bench()
+    b.run(20000, 20)
+    assert abs(b.app.telemetry.altitude_m - 3000) < 5
+
+    for i in range(20):
+        b.port.incoming += exact_message(65400 + 20 * i, south=True)
+        b.run(20, 20)
+    t = b.app.telemetry
+    assert (t.altitude_m, t.climb, t.roll, t.pitch, t.heading, t.airspeed_kt) == (1234.5, -3, 5, -2, 1, 210)
+    assert t.lat[0] == 56 and abs(t.lat[1] - 55.416) < 1e-3 and t.lat[2] == 'S'
+    assert t.lon[0] == 0 and abs(t.lon[1] - 30) < 1e-3 and t.lon[2] == 'W'
+    assert abs(t.speed_kt - 194.38) < 0.01 and t.course == 0 and t.height_m is None
+
+    b.run(400, 20)  # Without them the sensors take over at once.
+    assert abs(b.app.telemetry.altitude_m - 3000) < 5
+
+
+def test_exact_values_are_enough_to_fly():
+    b = Bench()
+    b.missing = sensors.NAMES
+    for i in range(100):
+        b.port.incoming += exact_message(20 * i, height=20.0)
+        b.pressed = 20 < i < 80
+        b.run(20, 20)
+    assert b.app.pilot.on and b.app.telemetry.height_m == 20
+    b.run(4000, 20)
+    assert not b.app.pilot.on
+
+
+def test_real_aircraft_ignores_exact_values():
+    settings = Settings()
+    settings.CONTROLS = 'servos'
+    b = Bench(settings)
+    b.port.incoming += exact_message(0)
+    b.run(200, 20)
+    assert b.app.telemetry.altitude_m != 1234.5
 
 
 def test_servos_turn_controls_into_pulses():

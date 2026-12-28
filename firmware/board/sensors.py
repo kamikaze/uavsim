@@ -10,14 +10,14 @@ import time
 from math import atan2, degrees, pi
 
 import gps
-from estimator import GRAVITY, Estimator, FlightState, expected_airspeed, split_half
+from estimator import GRAVITY, MS_PER_KNOT, Estimator, FlightState, expected_airspeed, split_half
 
 IMU = 'imu'  # Gyroscope and accelerometer: ICM-42688-P
 COMPASS = 'compass'  # LSM303DLHC
-BAROMETER = 'baro'  # LPS22HB
+BAROMETER = 'baro'  # BMP280
 AIRSPEED = 'airspeed'  # MS4525DO, connected to a pitot tube
-HEIGHT = 'height'  # Height above the ground: LightWare SF11/C
-GPS = 'gps'  # Any receiver that sends NMEA sentences, for example u-blox M10
+HEIGHT = 'height'  # Height above the ground: Benewake TF-Luna
+GPS = 'gps'  # Any receiver that sends NMEA sentences, for example an ATGM336H
 NAMES = (IMU, COMPASS, BAROMETER, AIRSPEED, HEIGHT, GPS)
 
 _RATE = 2000 / 32768 * pi / 180  # Radians per second, for a range of 2000 degrees per second
@@ -29,6 +29,13 @@ _SOUND_KT = 661.479  # Speed of sound at sea level
 # How the simulated chips are mounted, x forward, y left and z up, and the range of the simulated pitot sensor.
 MOUNTED = (1, -2, -3)
 SIMULATED_PSI = 5
+# Each BMP280 has its own numbers inside, which are needed to read it. The simulated one has those of the data sheet.
+SIMULATED_BMP280 = (27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000)
+
+# Not a sensor: the true motion from the simulator, for flying as precisely as possible.
+EXACT = 'exact'
+_EXACT_FORMAT = '<Hii9f'
+_EXACT_MS = 200  # Without new exact values for this long, the sensors take over.
 
 
 def to_aircraft(axes, x, y, z):
@@ -50,9 +57,23 @@ def field(data):
     return x * _GAUSS_XY, y * _GAUSS_XY, z * _GAUSS_Z
 
 
-def pressure(data):
-    """The pressure of the air in hPa."""
-    return (data[0] | data[1] << 8 | data[2] << 16) / 4096
+def pressure(data, numbers):
+    """The pressure of the air in hPa, from the bytes of a BMP280 and its own numbers. The formula of its data sheet."""
+    t1, t2, t3, p1, p2, p3, p4, p5, p6, p7, p8, p9 = numbers
+    count = (data[0] << 16 | data[1] << 8 | data[2]) >> 4
+    warm = (data[3] << 16 | data[4] << 8 | data[5]) >> 4
+
+    a = warm / 131072 - t1 / 8192
+    fine = (warm / 16384 - t1 / 1024) * t2 + a * a * t3
+    x = fine / 2 - 64000
+    y = (x * x * p6 / 32768 + x * p5 * 2) / 4 + p4 * 65536
+    z = (1 + (p3 * x * x / 524288 + p2 * x) / 524288 / 32768) * p1
+
+    if z <= 0:
+        return 0.0
+
+    p = (1048576 - count - y / 4096) * 6250 / z
+    return (p + (p9 * p * p / 2147483648 + p * p8 / 32768 + p7) / 16) / 100
 
 
 def pitot_pressure(data, range_psi):
@@ -71,8 +92,11 @@ def airspeed(pitot_pa):
 
 
 def ground_distance(data, longest):
-    """Metres, or None when the ground is out of reach."""
-    metres = (data[0] << 8 | data[1]) / 100
+    """Metres, or None when the ground is out of reach, or too little light comes back."""
+    metres = (data[0] | data[1] << 8) / 100
+    light = data[2] | data[3] << 8
+    if light < 100 or light == 65535:
+        return None
     return metres if 0 < metres < longest else None
 
 
@@ -131,6 +155,11 @@ class Sensors:
         self._received_at = {}
         self._last = {}  # The last bytes of each sensor, and how many times they came
         self._distance = None
+        self._airspeed = None
+        self._numbers = getattr(sources[BAROMETER], 'numbers', None) or SIMULATED_BMP280
+        self._exact = None  # The last exact values
+        self._exact_ms = 0
+        self._exact_seconds = 0.0  # Since the last poll
         self._readers = (
             (COMPASS, self._read_compass),
             (BAROMETER, self._read_barometer),
@@ -179,7 +208,31 @@ class Sensors:
             self._read_motion(data, dt)
             self._received_at[IMU] = now
 
-        return seconds
+        # The exact values come in smaller steps, and still when the motion sensor has failed.
+        exact, self._exact_seconds = self._exact_seconds, 0.0
+        return exact if self._fresh(now) else seconds
+
+    def exact(self, data, now):
+        """Takes the true motion from the simulator."""
+        if len(data) != struct.calcsize(_EXACT_FORMAT):
+            return
+
+        values = struct.unpack(_EXACT_FORMAT, data)
+        passed = (values[0] - self._exact_ms) & 0xFFFF
+        if self._exact is not None and passed < 500:
+            self._exact_seconds += passed / 1000
+        self._exact_ms, self._exact = values[0], values[1:]
+        self._received_at[EXACT] = now
+
+    def _fresh(self, now):
+        at = self._received_at.get(EXACT)
+        return at is not None and time.ticks_diff(now, at) <= _EXACT_MS
+
+    def ready(self, now):
+        """True while position, speed and attitude are known."""
+        if self.recent(EXACT, now):
+            return True
+        return self.estimator.ready and self.recent(IMU, now) and self.recent(GPS, now)
 
     def _take(self, name):
         try:
@@ -215,7 +268,7 @@ class Sensors:
         return True
 
     def _read_barometer(self, data):
-        hpa = pressure(data)
+        hpa = pressure(data, self._numbers)
         if not 100 < hpa < 1200:
             return False
         self.estimator.pressure(hpa)
@@ -232,9 +285,9 @@ class Sensors:
             self._zero += self.ZERO_SHARE * (pascal - self._zero)
 
         value = airspeed(pascal - self._zero)
-        if s.airspeed_kt is not None:
-            value = s.airspeed_kt + self.AIRSPEED_SMOOTHING * (value - s.airspeed_kt)
-        s.airspeed_kt = value
+        if self._airspeed is not None:
+            value = self._airspeed + self.AIRSPEED_SMOOTHING * (value - self._airspeed)
+        self._airspeed = value
 
         # The rest of the difference has to be wind.
         if s.speed_kt is not None and s.altitude_m is not None:
@@ -244,7 +297,7 @@ class Sensors:
 
     def _read_height(self, data):
         self._distance = ground_distance(data, self.config.HEIGHT_RANGE_M)
-        return self._distance is not None
+        return True  # The ground can be too far away for a sensor that works.
 
     def _read_gps(self, line, now):
         r = self.receiver
@@ -258,17 +311,39 @@ class Sensors:
     def update_state(self, now):
         """Call it before the state is used."""
         s, e = self.state, self.estimator
+
+        if self._fresh(now) or (self.recent(EXACT, now) and not e.ready):
+            self._publish_exact(s)
+            return
+
         e.publish(s)
 
         if s.lat is None and self.receiver.lat is not None:
             r = self.receiver  # Without a motion sensor the screen can still show the position.
             s.lat, s.lon = split_half(r.lat, 'NS'), split_half(r.lon, 'EW')
 
-        if not self.recent(AIRSPEED, now):
-            s.airspeed_kt = None
+        s.airspeed_kt = self._airspeed if self.recent(AIRSPEED, now) else None
+        if s.airspeed_kt is None:
+            self._airspeed = None  # It starts afresh.
 
         # The laser points down from the aircraft, so it measures a slanted line in a bank.
+        s.too_high = self._distance is None and self.recent(HEIGHT, now)
         if self._distance is None or not self.recent(HEIGHT, now) or s.roll is None:
             s.height_m = None
         else:
             s.height_m = self._distance * max(0, e.upright())
+
+    def _publish_exact(self, s):
+        lat, lon, s.altitude_m, north, east, s.climb, s.roll, s.pitch, s.heading, s.airspeed_kt, height = self._exact
+        s.lat, s.lon = _angle(lat, 'NS'), _angle(lon, 'EW')
+        s.too_high = False
+        s.height_m = height if height == height else None  # Not a number means that the simulator does not know it.
+        speed = (north * north + east * east) ** 0.5
+        s.speed_kt = speed / MS_PER_KNOT
+        s.course = degrees(atan2(east, north)) % 360 if speed > 2 else None
+
+
+def _angle(value, halves):
+    """Turns ten millionths of a degree into (degrees, minutes, half)."""
+    whole, rest = divmod(abs(value), 10000000)
+    return whole, rest * 6 / 1000000, halves[value < 0]

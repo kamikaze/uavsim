@@ -17,9 +17,11 @@ from uavsim import sensors
 
 CONTROLS = 16
 PAUSED = 32
+EXACT = 33
 
 UNTOUCHED = 255
 _CONTROLS_FORMAT = '<BhhhhBBB'
+_EXACT_FORMAT = '<Hii9f'
 _SHORTEST = 4  # Kind, number and checksum
 
 
@@ -69,6 +71,38 @@ def parse_controls(data: bytes) -> Controls | None:
     )
 
 
+def exact(motion: sensors.Motion, around: sensors.Surroundings) -> bytes:
+    """The true motion of the aircraft, for a board that flies without sensors."""
+    height = math.nan if around.height_m is None else around.height_m + motion.altitude_m - around.altitude_m
+    north, east, down = motion.velocity
+
+    return struct.pack(
+        _EXACT_FORMAT,
+        round(motion.time * 1000) & 0xFFFF,
+        round(motion.latitude * 1e7),
+        round(motion.longitude * 1e7),
+        motion.altitude_m,
+        north,
+        east,
+        -down,
+        *(math.degrees(angle) for angle in (motion.roll, motion.pitch, motion.heading % math.tau)),
+        around.airspeed_kt,
+        height,
+    )
+
+
+def _describe_exact(data: bytes) -> str:
+    _, latitude, longitude, altitude, north, east, up, roll, pitch, heading, airspeed, height = struct.unpack(
+        _EXACT_FORMAT, data
+    )
+
+    return (
+        f'position {latitude / 1e7:.6f} {longitude / 1e7:.6f}, {altitude:.1f} m, '
+        f'velocity {north:.1f} {east:.1f} {up:.1f} m/s, roll {roll:.1f}, pitch {pitch:.1f}, heading {heading:.1f}, '
+        f'airspeed {airspeed:.1f} kt, ground {height:.1f} m'
+    )
+
+
 def _describe_sensor(name: str, data: bytes) -> str:
     match name:
         case sensors.IMU:
@@ -80,13 +114,14 @@ def _describe_sensor(name: str, data: bytes) -> str:
             x, z, y = struct.unpack('>3h', data)
             return f'field {x / 1100:.3f} {y / 1100:.3f} {z / 980:.3f} gauss'
         case sensors.BAROMETER:
-            return f'{int.from_bytes(data, "little") / 4096:.3f} hPa'
+            return f'{sensors.Barometer.pressure(*sensors.Barometer.counts(data)):.3f} hPa'
         case sensors.AIRSPEED:
             count, temperature = struct.unpack('>HH', data)
             share = (count / 16383 - 0.1) / 0.8
             return f'{(2 * share - 1) * 5 * sensors.PA_PER_PSI:.0f} Pa, {(temperature >> 5) / 2047 * 200 - 50:.0f} C'
 
-    return f'{int.from_bytes(data, "big") / 100:.2f} m'
+    centimetres, light = struct.unpack('<HH', data)
+    return f'{centimetres / 100:.2f} m, light {light}'
 
 
 def describe(line: bytes) -> str:
@@ -105,6 +140,9 @@ def describe(line: bytes) -> str:
         return f'paused {number}'
 
     try:
+        if kind == EXACT:
+            return f'exact {number}: {_describe_exact(data)}'
+
         return f'{sensors.NAMES[kind]} {number}: {_describe_sensor(sensors.NAMES[kind], data)}'
     except IndexError, struct.error:
         return f'unknown kind {kind}, number {number}: {data.hex()}'
