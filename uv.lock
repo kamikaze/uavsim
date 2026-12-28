@@ -118,15 +118,6 @@ wheels = [
 ]
 
 [[package]]
-name = "h5py"
-version = "3.16.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/db/33/acd0ce6863b6c0d7735007df01815403f5589a21ff8c2e1ee2587a38f548/h5py-3.16.0.tar.gz", hash = "sha256:a0dbaad796840ccaa67a4c144a0d0c8080073c34c76d5a6941d6818678ef2738", size = 446526, upload-time = "2026-03-06T13:49:08.07Z" }
-
-[[package]]
 name = "identify"
 version = "2.6.20"
 source = { registry = "https://pypi.org/simple" }
@@ -516,7 +507,6 @@ wheels = [
 name = "uavsim"
 source = { editable = "." }
 dependencies = [
-    { name = "h5py" },
     { name = "numpy" },
     { name = "pyqtgraph" },
     { name = "pyserial" },
@@ -545,7 +535,6 @@ testing = [
 
 [package.metadata]
 requires-dist = [
-    { name = "h5py" },
     { name = "numpy" },
     { name = "pyqtgraph" },
     { name = "pyserial" },

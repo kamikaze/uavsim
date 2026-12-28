@@ -5,7 +5,6 @@ The application is a single-process asyncio program with a lightweight in-memory
 
 ## Prerequisites
 - Python 3.15.x
-- HDF5 headers, `pkg-config` and a C compiler, because h5py has no ready-made wheel for Python 3.15 yet. On Debian or Ubuntu: `sudo apt install gcc libhdf5-dev pkg-config`. On Fedora: `sudo dnf install gcc hdf5-devel pkgconf-pkg-config`.
 - Optional: [FlightGear](https://www.flightgear.org/download/) 2024.1.8 or later, [started with telnet](docs/board-commands.md#starting-flightgear) on 127.0.0.1:5901
 - Optional: a PyBoard on USB. The app finds it by its USB id (`f055:9800`, the official MicroPython firmware in its default mode), also when it is plugged in later or reconnected.
 
@@ -18,6 +17,22 @@ The application is a single-process asyncio program with a lightweight in-memory
 
 The commands that the board can send, and the FlightGear start option that they need, are in
 [docs/board-commands.md](docs/board-commands.md).
+
+## Flight recordings
+The app records every telemetry value of a flight to its own SQLite file, `/tmp/uavsim-<date>-<time>.sqlite`. `/tmp` is usually emptied at a restart, so copy the flights that you want to keep. Close the plot first and then the app; the recording is then a single file. If a `-wal` file is left beside it, copy that too.
+
+Plot a value, also while the flight is still being recorded:
+
+```sh
+uv run -m uavsim.plot                                  # airspeed of the latest flight
+uv run -m uavsim.plot altitude-ft --file flight.sqlite
+```
+
+Any SQLite tool can read the file. Each row of the `sample` table has the Unix time and all values as JSON:
+
+```sql
+SELECT time, data ->> 'airspeed-kt', data ->> 'altitude-ft' FROM sample;
+```
 
 ## Run with Podman
 Build the image, then start it on a Linux desktop with X11 or XWayland:

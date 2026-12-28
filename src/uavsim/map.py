@@ -24,6 +24,15 @@ def _keep(task: asyncio.Task) -> None:
     task.add_done_callback(_tasks.discard)
 
 
+async def _stop_tasks() -> None:
+    tasks = list(_tasks)
+
+    for task in tasks:
+        task.cancel()
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def _publish(topic: str, payload) -> None:
     _keep(asyncio.create_task(bus.publish(topic, payload)))
 
@@ -148,3 +157,5 @@ def run_map(extra_tasks=None):
 
     with loop:
         loop.run_forever()
+        # The window is closed. Let the tasks clean up, for example finish the flight recording.
+        loop.run_until_complete(_stop_tasks())
