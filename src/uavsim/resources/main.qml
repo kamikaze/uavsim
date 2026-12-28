@@ -153,6 +153,21 @@ ApplicationWindow {
     Plugin {
         id: osmPlugin
         name: "osm"
+
+        // The maps that Qt offers by itself, for example its terrain map, need an API key.
+        // The map of openstreetmap.org does not, but its rules ask for the app's name and allow no prefetching.
+        PluginParameter { name: "osm.useragent"; value: "uavsim" }
+        PluginParameter { name: "osm.mapping.providersrepository.disabled"; value: true }
+        PluginParameter { name: "osm.mapping.custom.host"; value: "https://tile.openstreetmap.org/" }
+        PluginParameter {
+            name: "osm.mapping.custom.mapcopyright"
+            value: "<a href='https://www.openstreetmap.org/copyright'>OpenStreetMap.org</a>"
+        }
+        PluginParameter {
+            name: "osm.mapping.custom.datacopyright"
+            value: "<a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a> contributors"
+        }
+        PluginParameter { name: "osm.mapping.prefetching_style"; value: "NoPrefetching" }
     }
 
     Timer {
@@ -205,14 +220,14 @@ ApplicationWindow {
             center: QtPositioning.coordinate(56.88614457563706, 24.20416950429917)
             zoomLevel: 10
 
-            function choose(name) {
-                const found = supportedMapTypes.find(type => type.name === name)
+            function chooseType() {
+                const found = supportedMapTypes.find(type => type.style === MapType.CustomMap)
                 if (found)
                     activeMapType = found
             }
 
-            onSupportedMapTypesChanged: choose("Terrain Map")
-            Component.onCompleted: choose("Terrain Map")
+            onSupportedMapTypesChanged: chooseType()
+            Component.onCompleted: chooseType()
 
             MapPolyline {
                 id: flownTrack
@@ -463,11 +478,6 @@ ApplicationWindow {
                     opacity: 0.92
 
                     RowLayout {
-                        ComboBox {
-                            model: map.supportedMapTypes.map(type => type.name)
-                            currentIndex: map.supportedMapTypes.indexOf(map.activeMapType)
-                            onActivated: map.activeMapType = map.supportedMapTypes[currentIndex]
-                        }
                         Switch {
                             id: followSwitch
                             text: "Follow aircraft"
