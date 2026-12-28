@@ -1,6 +1,6 @@
 import pytest
 
-from uavsim import map as window
+from uavsim import backend as backend_module
 from uavsim import scenario
 from uavsim.board import Parameter, RoutePoint, Waypoint
 from uavsim.bus import TopicBus
@@ -23,7 +23,7 @@ SPEED = Parameter('TARGET_SPEED_KT', 500, 30, 1000, optional=True, default=500)
 @pytest.fixture
 def actions(monkeypatch):
     bus = TopicBus()
-    monkeypatch.setattr(window, 'bus', bus)
+    monkeypatch.setattr(backend_module, 'bus', bus)
     queue = bus.subscribe('experiment.action')
 
     def take():
@@ -34,7 +34,7 @@ def actions(monkeypatch):
 
 @pytest.fixture
 def backend(actions, tmp_path):
-    backend = window.Backend(tmp_path)
+    backend = backend_module.Backend(tmp_path)
     backend.set_simulator_connected(True)
     backend.set_telemetry(FLIGHT)
     backend.set_board_connected(True)
