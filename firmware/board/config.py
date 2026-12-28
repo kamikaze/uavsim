@@ -10,7 +10,7 @@ OLED_REFRESH_MS = 100
 # LSM303 compass on I2C bus 2 (SCL=Y9, SDA=Y10). The board also works without it.
 IMU_I2C_BUS = 2
 
-# Drop position and speed sentences that have a wrong NMEA checksum.
+# Drop sentences that have a wrong or no NMEA checksum.
 VERIFY_CHECKSUM = True
 
 # Speed and height hold work together (total energy control): the throttle corrects both errors, and the
@@ -19,13 +19,16 @@ VERIFY_CHECKSUM = True
 # A height in the route comes before TARGET_ALTITUDE_M.
 TARGET_SPEED_KT = 500
 TARGET_ALTITUDE_M = None
-# Throttle per knot of energy error, per knot and second, and per knot per second. The map's PID panel
-# replaces these. With the height right, the energy error is the speed error.
+# Throttle per knot of energy error, per knot and second, and per knot per second.
+# With the height right, the energy error is the speed error.
 KP = 0.05
 KI = 0.002
 KD = 0.02
 MIN_THROTTLE = 0.2
-# The bridge does not report the throttle position, so the throttle starts from this value.
+# Below this airspeed the board gives up height for speed, with full throttle, until the aircraft is a tenth
+# faster. Set it above the stall speed of your aircraft. 0 switches this protection off.
+MIN_AIRSPEED_KT = 180
+# The app does not send the throttle position, so the throttle starts from this value.
 INITIAL_THROTTLE = 0.6
 # How fast errors of speed and height are corrected, per second.
 ERROR_GAIN = 0.1
@@ -39,15 +42,25 @@ TRADE_SECONDS = 5
 # and the largest elevator. Lower the first two if the nose keeps going up and down.
 ELEVATOR_PER_PATH_ERROR = 0.02
 ELEVATOR_TRIM_RATE = 0.002
+# Elevator per degree per second that the nose moves up or down too fast. It calms the nose.
+ELEVATOR_PER_PITCH_RATE = 0.02
 MAX_ELEVATOR = 0.3
 
-# Route: fly to these points in order, then stay around the last one. At least one is needed.
+# How far the elevator and the ailerons move is set up for this airspeed. The board moves them further when the
+# aircraft flies slower. 0 switches this off.
+CONTROL_SPEED_KT = 400
+
+# Flight plan. The runways are (name, latitude, longitude, elevation in metres, and the latitude, longitude and
+# elevation of the other end). The first point is where the take-off starts, or where the runway for the landing
+# starts. None for DEPARTURE switches on only in the air. None for ARRIVAL stays around the last waypoint.
+DEPARTURE = ('EVLA 07', 56.514486, 21.081756, 5, 56.520561, 21.112364, 5)  # Liepaja
+ARRIVAL = ('EVRA 18', 56.935069, 23.973075, 10, 56.912256, 23.969311, 10)  # Riga
+# Fly to these points in order. Without an ARRIVAL at least one is needed.
 # Latitude and longitude in decimal degrees, south and west are negative. The third value is the height
 # to fly on the way there, in metres above sea level, or None to keep the height.
 WAYPOINTS = (
-    (56.51750, 21.09694, None),  # Liepaja airport (EVLA)
-    (57.35778, 21.54417, None),  # Ventspils airport (EVVA)
-    (56.92361, 23.97111, None),  # Riga airport (EVRA)
+    (57.35778, 21.54417, 3000),  # Ventspils airport (EVVA)
+    (57.35000, 23.10000, None),
 )
 # A waypoint counts as reached at this distance in metres, or earlier when the next leg needs a turn.
 ARRIVAL_M = 1000
@@ -63,10 +76,42 @@ MAX_BANK = 25
 AILERON_PER_BANK_ERROR = 0.003
 MAX_AILERON = 0.3
 
-# Each command takes FlightGear about 60 ms, and telemetry shares that connection.
-THROTTLE_INTERVAL_MS = 600
-AILERON_INTERVAL_MS = 200
-ELEVATOR_INTERVAL_MS = 200
+# Take-off. All speeds are airspeeds in knots. These values fit the T-38 test jet, so change them for your aircraft.
+ROTATE_SPEED_KT = 145  # The speed to raise the nose
+TAKEOFF_PITCH = 8  # Degrees
+TAKEOFF_FLAPS = 0.5
+# The runway needed after the nose starts to come up. The take-off stops early when the runway is too short.
+LIFT_OFF_M = 400
+
+# Landing
+APPROACH_SPEED_KT = 160
+# The approach starts at this height above the runway, straight and level for so many metres, then down the glide
+# path of so many degrees to a point so many metres behind the start of the runway.
+APPROACH_HEIGHT_M = 600
+APPROACH_LEVEL_M = 6000
+GLIDE_SLOPE = 3
+AIM_M = 250
+# How fast the aircraft slows down on the way to the approach, in m/s per second.
+APPROACH_DECELERATION = 0.6
+GEAR_SPEED_KT = 220  # Gear and flaps come out below this airspeed.
+# Like L1_PERIOD, for the line of the runway.
+FINAL_L1_PERIOD = 30
+# The flare starts when the wheels are this many seconds from the ground. A smaller value lands harder.
+FLARE_SECONDS = 4
+# Rudder per degree per second of missing turn, on the ground, where it also turns the nose wheel. Lower it if the
+# aircraft weaves on the runway.
+STEERING = 0.05
+BRAKING = 0.7  # From 0 to 1
+BRAKE_SPEED_KT = 140  # The brakes start below this speed.
+# The height above the ground in the flight data when the aircraft stands on its wheels. Measured before a take-off.
+WHEEL_HEIGHT_M = 1
+
+THROTTLE_INTERVAL_MS = 200
+AILERON_INTERVAL_MS = 100
+ELEVATOR_INTERVAL_MS = 100
+RUDDER_INTERVAL_MS = 100
+# How often the app hears what the board is doing.
+STATE_INTERVAL_MS = 500
 # Release the holds when position, speed or attitude has not arrived for this long.
 TELEMETRY_TIMEOUT_MS = 2000
 

@@ -5,7 +5,7 @@ MicroPython scripts for the UAV dashboard. They are a port of `uav.py` from
 MicroPython release. They were tested against v1.29.0.
 
 The board reads flight data from the simulator over USB and shows it on the OLED. It can also
-hold a speed and a height with the throttles and the elevator, and fly a route of waypoints with the ailerons.
+fly the aircraft from runway to runway: take off, follow a route of waypoints, and land.
 
 ## Wiring
 
@@ -19,25 +19,33 @@ The pins are the ones `pyboard-examples` uses. Change them in `board/config.py`.
 ## Controls
 
 - **Short press on USR:** next screen (flight data, attitude, compass).
-- **Hold USR for one second:** switch speed, direction and height hold on or off, all together.
+- **Hold USR for one second:** switch the autopilot on or off. On the departure runway it takes off. In the air it
+  flies the route.
 
-The settings are in `board/config.py`. `TARGET_SPEED_KT` is 500 kt, and `WAYPOINTS` is the
-[route](#route). The height is the one the aircraft has when you switch the holds on, until a waypoint gives
-another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
+The settings are in `board/config.py`. The app can change most of them, and the flight plan, until the next reset.
+`TARGET_SPEED_KT` is 500 kt, and `DEPARTURE`, `WAYPOINTS` and `ARRIVAL` are the [flight plan](#route). The height is the one the
+aircraft has when you switch the autopilot on, or 600 m higher after a take-off, until a waypoint gives another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
 
 On the first screen, the number in brackets after the heading is the direction to the waypoint, and the one
 after the altitude is the height being held. The line with the time also shows the waypoint and the distance
 to it, for example `WP 2/3 45 KM`.
 
-- The holds need position, speed and attitude. They release when any of these stops for two seconds.
+- The autopilot needs position, speed and attitude. It switches off when any of these stops for two seconds. On the ground it
+  then cuts the throttle and brakes.
 - On release the ailerons go to the centre and the throttle stays where it was. The elevator stays where
   it kept the aircraft level, so take over the height yourself.
-- Climbs and descents are limited to about 10 m/s. The board does not know the height of the ground.
+- Climbs and descents are limited to about 10 m/s. The board does not look at the ground on the way, so choose waypoint
+  heights that clear the hills, also on the way to the approach.
 - Switch off any autopilot in the simulator, because it would move the same controls.
 
 Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
 If the nose keeps going up and down, lower `ELEVATOR_PER_PATH_ERROR` and `ELEVATOR_TRIM_RATE` together.
 The green LED means that data is arriving.
+
+## Low airspeed
+
+When the airspeed drops below `MIN_AIRSPEED_KT`, the board gives full throttle and descends until the aircraft is a tenth faster.
+The screen shows `LOW SPD`. The default, 180 kt, is a guess for a jet, so set it above the stall speed of your aircraft.
 
 ## Speed and height
 
@@ -52,7 +60,7 @@ total energy control (TECS). The code is in `board/control.py`.
   with too little power still slows down.
 - It aims to change the speed by no more than 1 m/s, about 2 knots, per second (`MAX_ACCELERATION`).
 
-The PID panel on the map replaces `KP`, `KI` and `KD` until the next reset. They have the same units as before:
+`KP`, `KI` and `KD` have the same units as before:
 throttle per knot. They now act on the energy error, which is the speed error when the height is right. The old
 defaults, 0.4, 0.2 and 0.1, make the throttle jump between its limits.
 
@@ -75,19 +83,42 @@ WAYPOINTS = (
   500 kt a turn has a radius of about 14.5 km, and a right angle passes about 6 km inside the waypoint.
   `ROLL_SECONDS` starts the turn a little earlier, because the aircraft needs time to bank.
 - It skips a waypoint that is too close to the side to turn to. At 500 kt, keep waypoints at least 30 km apart.
-- It flies over the last waypoint and then turns back toward it, until you switch the holds off.
+- After the last waypoint it lands on the arrival runway. Without one it flies over the last waypoint and then turns back
+  toward it, until you switch the autopilot off.
 - When you switch the holds off and on again, the route continues with the same waypoint. Reset the board
   to start from the first one.
 
 The aircraft follows the straight line between two waypoints, also in a crosswind. The first line starts where
 you switch the holds on. This is known as L1 guidance: the board aims at a point on the line some distance ahead
-and banks for the circle that leads there. It uses the direction of movement, worked out from the last two
-positions, because the heading is different in a crosswind.
+and banks for the circle that leads there. It uses the course from the GPS data,
+because the heading is different in a crosswind.
 
 If the aircraft weaves around the line, raise `L1_PERIOD`. If it comes back to the line too slowly, lower it.
 
 The list of waypoints is handled in `board/route.py` and the steering in `board/guidance.py`. Like
 `board/control.py`, they do not touch the hardware.
+
+## Take-off and landing
+
+`DEPARTURE` and `ARRIVAL` are the runways, each with the position and elevation of both ends. It is easiest to choose them in the
+app. The phases are in `board/pilot.py`, and the screen and the app show the one the aircraft is in.
+
+1. **Take-off.** The aircraft has to stand on the departure runway, at most 10 degrees and 20 m off its centre line. It gives full
+   throttle, steers with the nose wheel and raises the nose at `ROTATE_SPEED_KT`. It stops again when there is no thrust, when it
+   leaves the centre line, or when the runway is too short for its acceleration.
+2. **Climb.** Gear and flaps go up. It turns to the first waypoint 150 m above the runway.
+3. **Route.** On the way to the arrival runway it descends and slows down in time, and puts gear and flaps out below `GEAR_SPEED_KT`.
+4. **Approach.** It flies level toward the runway, 600 m above it, and then down a glide path of 3 degrees at `APPROACH_SPEED_KT`.
+   When it is too far from the path, too fast or too slow below 150 m, it climbs away, flies around and tries again.
+5. **Flare and rollout.** It lowers the aircraft gently to the runway, straightens the nose, brakes and stops.
+
+The values in `config.py` fit the T-38, the jet used for testing. **For another aircraft, set at least `ROTATE_SPEED_KT`,
+`APPROACH_SPEED_KT`, `GEAR_SPEED_KT`, `LIFT_OFF_M` and `MIN_AIRSPEED_KT`.** With JSBSim's T-38 model, the landings worked with up to 30 kt of
+wind from the side, 25 kt from the front, 10 kt from behind, in turbulence, and with one engine from the climb on.
+
+The height above the ground comes from the simulator. Without it the board uses the height above sea level and the elevation of
+the runway. That is not exact enough for a soft landing with a GPS receiver, so a real aircraft needs a sensor for it, such as a
+laser or radar altimeter, and one for the airspeed.
 
 ## Installing
 
@@ -102,8 +133,12 @@ mpremote cp board/*.py :
 mpremote reset
 ```
 
-Update the simulator at the same time. The board drops position and speed sentences with a
-wrong checksum, which is what older versions of the simulator send.
+If the board shows a `MemoryError`, compile the largest script on the computer instead: `pip install "mpy-cross==1.29.*"`, then
+`mpy-cross -march=armv7emsp board/pilot.py`, copy `board/pilot.mpy` to the board, and remove `pilot.py` from it. The version has
+to match the MicroPython release on the board.
+
+Update the app at the same time. The board drops every sentence without a right checksum, and older versions of the
+app send some without one.
 
 `main.py` uses the USB serial port for flight data, so do not add `print` calls to it.
 Close `mpremote` before starting the simulator, because both use the same port.
@@ -122,17 +157,18 @@ Use an aircraft that can fly at 500 kt and does not override its throttles.
 
 ## Testing without a board
 
-Run the tests with the MicroPython unix port:
+Run the tests with the MicroPython unix port. A word after it runs only the tests with that word in their name:
 
 ```
 micropython firmware/tests/run.py
+micropython firmware/tests/run.py take_off
 ```
 
 ## Known limits
 
-- The simulator does not report the throttle position. Speed hold starts from
+- The app does not send the throttle position. In the air, speed hold starts from
   `INITIAL_THROTTLE`, so the throttle can jump when you first switch it on.
-- Speed is the speed over the ground, because the simulator does not send the airspeed. In a strong wind the
-  airspeed differs by up to the wind speed.
-- It does not report the elevator position either. Height hold starts with the elevator centred, or where
+- The speed that is held on the route is the speed over the ground. In a strong wind the airspeed differs by up to the wind speed.
+  High up, the airspeed that the app shows is also much lower than the real speed through the air.
+- It does not send the elevator position either. Height hold starts with the elevator centred, or where
   the last hold left it. Trim the aircraft for level flight first, or it can lose some height.

@@ -5,10 +5,10 @@ from uavsim.uav_task import run_uav
 
 if __name__ == '__main__':
     # Run a single-process app: Qt UI + asyncio tasks for sim/uav/stats.
-    # FlightGear (fgfs) is optional; if not running, the sim task will retry.
+    # FlightGear (fgfs) and the board are optional; the tasks wait for them.
     run_map(
         extra_tasks=[
-            lambda: run_sim(telnet_host='127.0.0.1', telnet_port=5901),
+            lambda: run_sim(host='127.0.0.1', port=5901),
             lambda: run_uav(serial_path=None),  # finds a PyBoard on USB; set serial_path for another port
             run_stats,
         ]

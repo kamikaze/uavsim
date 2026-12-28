@@ -6,6 +6,7 @@ import pyb
 from machine import I2C, SPI, Pin
 
 import config
+import pilot  # noqa: F401  The largest file. The board compiles it here, while most of its memory is still free.
 from app import App
 from lsm303 import LSM303
 from ssd1322 import SSD1322

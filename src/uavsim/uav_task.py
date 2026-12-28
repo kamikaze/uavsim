@@ -1,11 +1,14 @@
 import asyncio
 import logging
+import os
+from collections import deque
 
 from serial import Serial
 from serial.tools.list_ports import comports
 
+from uavsim import board
 from uavsim.bus import bus
-from uavsim.nmea import generate_nmea_sentences
+from uavsim.nmea import attitude_sentences, gps_sentences
 
 logger = logging.getLogger(__name__)
 
@@ -14,8 +17,8 @@ PYBOARD_USB_IDS = (0xF055, 0x9800)
 
 POLL_INTERVAL = 0.02
 RECONNECT_INTERVAL = 1
-# The app shares one event loop with the UI, so a board that stops reading must not hold up a write for long.
-WRITE_TIMEOUT = 0.2
+# How often to ask a board for its settings until it answers.
+ASK_INTERVAL = 2
 
 
 def detect_device_path() -> str | None:
@@ -46,7 +49,7 @@ class UAVLink:
             return False
 
         try:
-            self._serial = Serial(path, timeout=0, write_timeout=WRITE_TIMEOUT)
+            self._serial = Serial(path, timeout=0)
         except OSError as e:
             logger.debug('Unable to open serial port %s: %s', path, e)
             return False
@@ -68,7 +71,11 @@ class UAVLink:
             return
 
         try:
-            self._serial.write(f'{line}\n'.encode())
+            # Not Serial.write, which waits while a board is not reading, for example at its REPL. The UI would freeze.
+            # The board drops a line that is cut short, because its checksum is wrong.
+            os.write(self._serial.fileno(), f'{line}\n'.encode())
+        except BlockingIOError:
+            logger.debug('The board is not reading')
         except OSError as e:
             self._drop_connection(e)
 
@@ -92,31 +99,83 @@ class UAVLink:
         self.close()
 
 
-async def _forward_pid(link: UAVLink, queue: asyncio.Queue) -> None:
-    while True:
-        kp, ki, kd = await queue.get()
-        link.write_line(f'$EXTPID,{kp},{ki},{kd},NA')
+class FlightData:
+    """Passes flight data on to the board, with the faults of the experiment."""
+
+    def __init__(self, link: UAVLink):
+        self._link = link
+        self._waiting = deque()  # (time to send, lines)
+        self.gps_lost = False
+        self.delay = 0.0
+
+    def add(self, telemetry: dict, now: float) -> None:
+        try:
+            lines = [] if self.gps_lost else gps_sentences(telemetry)
+            lines += attitude_sentences(telemetry)
+        except (KeyError, TypeError, ValueError) as e:
+            logger.debug('Incomplete flight data: %r', e)
+            return
+
+        self._waiting.append((now + self.delay, lines))
+        self.send(now)
+
+    def send(self, now: float) -> None:
+        while self._waiting and self._waiting[0][0] <= now:
+            for line in self._waiting.popleft()[1]:
+                self._link.write_line(line)
 
 
-async def _forward_telemetry(link: UAVLink, queue: asyncio.Queue) -> None:
+def _requests(action: dict) -> list[str]:
+    """The lines for the board that an action needs. Raises an exception for a damaged action."""
+    match action:
+        case {'action': 'parameter', 'name': name, 'value': value}:
+            return [board.parameter_request(name, value)]
+        case {'action': 'route', 'waypoints': waypoints, **runways}:
+            departure, arrival = (
+                board.Runway(*runways[kind]) if runways.get(kind) else None for kind in ('departure', 'arrival')
+            )
+            return board.plan_requests([board.Waypoint(*point) for point in waypoints], departure, arrival)
+
+    return []
+
+
+async def _forward_actions(link: UAVLink, data: FlightData, queue: asyncio.Queue) -> None:
     while True:
-        telemetry = await queue.get()
+        action = await queue.get()
+
+        match action:
+            case {'action': 'gps', 'lost': lost}:
+                data.gps_lost = lost
+            case {'action': 'delay', 'seconds': seconds}:
+                data.delay = seconds
 
         try:
-            sentences = generate_nmea_sentences(telemetry)
-        except Exception as e:
-            logger.debug('Failed to build NMEA: %s', e)
-            continue
-
-        for sentence in sentences:
-            link.write_line(sentence)
+            for line in _requests(action):
+                link.write_line(line)
+        except (TypeError, ValueError) as e:
+            logger.warning('Unable to do %s: %s', action, e)
 
 
-async def _connect_and_read(link: UAVLink) -> None:
+async def _forward_telemetry(data: FlightData, queue: asyncio.Queue) -> None:
+    while True:
+        telemetry = await queue.get()
+        data.add(telemetry, asyncio.get_running_loop().time())
+
+
+async def _connect_and_read(link: UAVLink, data: FlightData) -> None:
     waiting = False
+    loop = asyncio.get_running_loop()
+    connected = answered = False
+    asked_at = 0.0
 
     while True:
-        if not link.connected and not link.connect():
+        if connected != link.connected:
+            connected = link.connected
+            answered = False
+            asked_at = 0.0
+            bus.publish('board.connected', connected)
+
+        if not connected and not link.connect():
             if not waiting:
                 logger.info('No board found, waiting for it')
                 waiting = True
@@ -126,22 +185,32 @@ async def _connect_and_read(link: UAVLink) -> None:
 
         waiting = False
 
-        for line in link.read_lines():
-            await bus.publish('uav.cmd', line)
+        if not answered and loop.time() - asked_at > ASK_INTERVAL:
+            asked_at = loop.time()
+            link.write_line(board.READ_SETTINGS)
 
+        for line in link.read_lines():
+            if not line.startswith('$'):
+                bus.publish('uav.cmd', line)
+            elif report := board.parse_report(line):
+                answered = answered or isinstance(report, board.Parameter)
+                bus.publish('board.report', report)
+
+        data.send(loop.time())
         await asyncio.sleep(POLL_INTERVAL)
 
 
 async def run_uav(serial_path: str | None = None):
     """Links the board to the bus. Looks for a PyBoard on USB when no serial_path is given."""
     link = UAVLink(serial_path)
-    pid_queue = bus.subscribe('map.pid')
+    data = FlightData(link)
+    action_queue = bus.subscribe('experiment.action')
     telemetry_queue = bus.subscribe('sim.telemetry')
 
     try:
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(_forward_pid(link, pid_queue))
-            tasks.create_task(_forward_telemetry(link, telemetry_queue))
-            tasks.create_task(_connect_and_read(link))
+            tasks.create_task(_forward_actions(link, data, action_queue))
+            tasks.create_task(_forward_telemetry(data, telemetry_queue))
+            tasks.create_task(_connect_and_read(link, data))
     finally:
         link.close()

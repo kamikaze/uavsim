@@ -1,6 +1,7 @@
 """The screens. They draw on a 256x64 greyscale display: 32 characters by 8 rows."""
 
 from control import bearing, decimal_degrees
+from pilot import OFF
 from route import distance
 
 WHITE = 15
@@ -15,22 +16,25 @@ def position(angle):
     return '--' if angle is None else '{:3d} {:07.4f} {}'.format(*angle)
 
 
-def waypoint_km(app):
-    t = app.telemetry
-
-    if t.lat is None:
+def next_point(app):
+    """The latitude and longitude to fly to. None as long as there is no position or no plan."""
+    if app.telemetry.lat is None:
         return None
+    if app.route.waypoints:
+        return app.route.waypoint()[:2]
 
-    lat, lon, _ = app.route.waypoint()
-    return distance(decimal_degrees(t.lat), decimal_degrees(t.lon), lat, lon) / 1000
+    arrival = app.pilot.arrival
+    return None if arrival is None else (arrival.lat, arrival.lon)
 
 
 def flight(display, app):
     t, energy = app.telemetry, app.energy
-    target = None
-    if t.lat is not None:
-        lat, lon, _ = app.route.waypoint()
-        target = bearing(decimal_degrees(t.lat), decimal_degrees(t.lon), lat, lon)
+    target = kilometres = None
+    point = next_point(app)
+    if point is not None:
+        lat, lon = decimal_degrees(t.lat), decimal_degrees(t.lon)
+        target = bearing(lat, lon, *point)
+        kilometres = distance(lat, lon, *point) / 1000
     display.text('HDG: {} ({})'.format(number(t.heading, '{:.1f}'), number(target, '{:.0f}')), 0, 0, WHITE)
     display.text('ALT: {} ({}) M'.format(
         number(t.altitude_m, '{:.1f}'), number(energy.target_m, '{:.0f}')), 0, 8, WHITE)
@@ -40,7 +44,7 @@ def flight(display, app):
         number(t.speed_kt, '{:.1f}'), number(energy.target_kt, '{:.0f}')), 0, 32, WHITE)
     display.text('P{:.5f} I{:.5f} D{:.5f}'.format(energy.kp, energy.ki, energy.kd), 0, 40, WHITE)
     waypoint = 'WP {}/{} {} KM'.format(
-        app.route.index + 1, len(app.route.waypoints), number(waypoint_km(app), '{:.0f}'))
+        app.pilot.waypoint_number(), len(app.pilot.waypoints), number(kilometres, '{:.0f}'))
     display.text('UTC: {:8}  {}'.format(t.time or '--', waypoint), 0, 48, WHITE)
 
 
@@ -72,9 +76,10 @@ def draw(display, app):
         display.fill_rect(192, 0, 64, 9, WHITE)
         display.text('NO DATA', 196, 1, 0)
     else:
-        display.text('HOLD' if app.energy.engaged else 'MANUAL', 196, 1, WHITE)
+        status = 'LOW SPD' if app.energy.low_speed else 'MANUAL' if app.pilot.phase == OFF else app.pilot.phase
+        display.text(status, 196, 1, WHITE)
 
     # Throttle bar
     display.rect(0, 58, 256, 6, GREY)
-    display.fill_rect(0, 58, int(256 * app.energy.throttle), 6, WHITE if app.energy.engaged else GREY)
+    display.fill_rect(0, 58, int(256 * app.energy.throttle), 6, WHITE if app.pilot.on else GREY)
     display.show()

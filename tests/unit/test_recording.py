@@ -5,6 +5,7 @@ import shutil
 import pytest
 
 from uavsim import stats_task
+from uavsim.board import BoardState
 from uavsim.bus import TopicBus
 from uavsim.recording import Recorder, Recording, latest_recording
 
@@ -76,12 +77,16 @@ async def test_records_a_flight_from_the_first_sample(tmp_path, monkeypatch):
     bus = TopicBus()
     monkeypatch.setattr(stats_task, 'bus', bus)
     task = asyncio.create_task(stats_task.run_stats(tmp_path))
-    await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
 
     assert latest_recording(tmp_path) is None
 
-    await bus.publish('sim.telemetry', SAMPLE)
-    await asyncio.sleep(0)
+    bus.publish('board.report', BoardState(True, False, 500, 3048, None, 1, 3, 0.5, 0, 'ROUTE'))  # noqa: FBT003
+    await asyncio.sleep(0.01)
+    bus.publish('sim.telemetry', SAMPLE)
+    await asyncio.sleep(0.01)
+    bus.publish('experiment.action', {'action': 'altitude', 'altitude_m': 900})
+    await asyncio.sleep(0.01)
     task.cancel()
 
     with contextlib.suppress(asyncio.CancelledError):
@@ -90,5 +95,7 @@ async def test_records_a_flight_from_the_first_sample(tmp_path, monkeypatch):
     recording = Recording(latest_recording(tmp_path))
 
     assert recording.read('altitude-ft') == [(1, 100.0, 3000.0)]
+    assert recording.read('target-altitude-ft')[0][2] == pytest.approx(10000)
+    assert [action for _, action in recording.events()] == [{'action': 'altitude', 'altitude_m': 900}]
 
     recording.close()

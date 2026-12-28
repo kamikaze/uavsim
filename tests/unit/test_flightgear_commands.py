@@ -1,44 +1,41 @@
-import socket
-import threading
-
 import pytest
 
-from uavsim.flightgear.client import TelnetClient
-
-PROMPT = b'/> '
+from uavsim.flightgear.client import TelnetClient, parse_property
 
 
-class FakeFlightGear:
-    """A TCP server that answers like the FlightGear telnet interface and records what it receives."""
-
+class Writer:
     def __init__(self):
-        self.server = socket.create_server(('127.0.0.1', 0))
-        self.port = self.server.getsockname()[1]
         self.received = []
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
 
-    def _serve(self):
-        conn, _ = self.server.accept()
-        with conn, conn.makefile('rb') as lines:
-            for line in lines:
-                self.received.append(line)
-                conn.sendall(PROMPT)
+    def write(self, data):
+        self.received.append(data)
 
 
 @pytest.fixture
 def flightgear():
-    server = FakeFlightGear()
-    yield server
-    server.server.close()
+    return Writer()
 
 
 @pytest.fixture
 def client(flightgear):
-    telnet = TelnetClient('127.0.0.1', flightgear.port)
-    telnet.connect()
-    yield telnet
-    telnet.conn.close()
+    return TelnetClient(None, flightgear)
+
+
+@pytest.mark.parametrize(
+    ('line', 'expected'),
+    [
+        ("/> /position/altitude-ft = '15000.5' (double)\r\n", ('/position/altitude-ft', 15000.5)),
+        ("/controls/engines/engine[1]/throttle =\t'0.5'\t(double)", ('/controls/engines/engine[1]/throttle', 0.5)),
+        ("/sim/freeze/master = 'true' (bool)", ('/sim/freeze/master', True)),
+        ("/sim/frame-rate = '78' (int)", ('/sim/frame-rate', 78.0)),
+        ("/velocities/groundspeed-kt = '' (none)", None),
+        ("/position/altitude-ft = 'x' (double)", None),
+        ('Valid commands are:', None),
+        ('', None),
+    ],
+)
+def test_parse_property(line, expected):
+    assert parse_property(line) == expected
 
 
 @pytest.mark.parametrize(
@@ -73,7 +70,7 @@ def test_value_outside_the_range_is_limited(client, flightgear, command, expecte
     assert flightgear.received == [expected]
 
 
-@pytest.mark.parametrize('command', ['', '3', '3,', '3,nan', '3,inf', '3,left', '3,0.1,0.2', 'x,0.1', '0,0.1', '6,0.1'])
+@pytest.mark.parametrize('command', ['', '3', '3,', '3,nan', '3,inf', '3,left', '3,0.1,0.2', 'x,0.1', '0,0.1', '9,0.1'])
 def test_damaged_command_raises_and_sends_nothing(client, flightgear, command):
     with pytest.raises(ValueError, match='command'):
         client.send_command(command)
@@ -91,3 +88,40 @@ def test_repeated_value_is_sent_once_per_control(client, flightgear):
         b'set /controls/flight/elevator 0.1\r\n',
         b'set /controls/flight/aileron 0.2\r\n',
     ]
+
+
+@pytest.mark.parametrize(
+    ('command', 'expected'),
+    [
+        ('6,0.000', {'/controls/gear/gear-down 0.000'}),
+        ('7,0.500', {'/controls/flight/flaps 0.500'}),
+        (
+            '8,0.700',
+            {
+                '/controls/gear/brake-left 0.700',
+                '/controls/gear/brake-right 0.700',
+                '/controls/gear/brake-parking false',
+            },
+        ),
+        (
+            '8,1.000',
+            {
+                '/controls/gear/brake-left 1.000',
+                '/controls/gear/brake-right 1.000',
+                '/controls/gear/brake-parking true',
+            },
+        ),
+    ],
+)
+def test_gear_flaps_and_brakes(client, flightgear, command, expected):
+    client.send_command(command)
+
+    assert {line.decode().strip().removeprefix('set ') for line in flightgear.received} == expected
+
+
+def test_same_command_is_sent_again_after_something_else_moved_the_controls(client, flightgear):
+    client.send_command('3,0.1')
+    client.forget_commands()
+    client.send_command('3,0.1')
+
+    assert len(flightgear.received) == 2

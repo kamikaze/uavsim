@@ -1,4 +1,4 @@
-"""Flight recordings: one SQLite file per flight, with one row per telemetry sample.
+"""Flight recordings: one SQLite file per flight. One table has the telemetry samples, one the changes that were made.
 
 A sample is stored as JSON, so that new telemetry values need no change here. Everything that knows about the
 storage is in this module, so that another database can replace it without touching the recorder task or the plot.
@@ -11,7 +11,6 @@ from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
-RECORDINGS_DIR = Path('/tmp')
 SUFFIX = '.sqlite'
 
 
@@ -39,10 +38,16 @@ class Recorder:
         self._db.execute(
             'CREATE TABLE IF NOT EXISTS sample (id INTEGER PRIMARY KEY, time REAL NOT NULL, data TEXT NOT NULL)'
         )
+        self._db.execute(
+            'CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY, time REAL NOT NULL, data TEXT NOT NULL)'
+        )
 
     def add(self, time: float, values: dict) -> None:
         data = json.dumps({name: _storable(value) for name, value in values.items()})
         self._db.execute('INSERT INTO sample (time, data) VALUES (?, ?)', (time, data))
+
+    def add_event(self, time: float, action: dict) -> None:
+        self._db.execute('INSERT INTO event (time, data) VALUES (?, ?)', (time, json.dumps(action)))
 
     def close(self) -> None:
         # Leaves a single file that can be copied. Not possible while a plot is open, which does no harm.
@@ -72,6 +77,10 @@ class Recording:
         return self._db.execute(
             'SELECT id, time, data ->> ? FROM sample WHERE id > ? ORDER BY id', (signal, after_id)
         ).fetchall()
+
+    def events(self) -> list[tuple[float, dict]]:
+        """Returns (time, action) of every change made during the flight."""
+        return [(time, json.loads(data)) for time, data in self._db.execute('SELECT time, data FROM event ORDER BY id')]
 
     def close(self) -> None:
         self._db.close()
