@@ -192,6 +192,8 @@ exact values. If the aircraft is not down by the middle of the runway, it climbs
 
 ## Installing
 
+[The steps for the first flight](../docs/first-board-flight.md) explain this in more detail, with a flight to try it.
+
 1. Download the latest release for `PYBV11` from https://micropython.org/download/PYBV11/
    and follow the installation steps on that page.
 2. Back up the scripts that are already on the board. The next step overwrites `main.py`.
