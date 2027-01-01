@@ -20,6 +20,8 @@ The repository has an aircraft for FlightGear, a [foam F-35 with an electric duc
 The lines that the app and the board send each other, and the FlightGear start options that they need, are in
 [docs/board-commands.md](docs/board-commands.md).
 
+To try the autopilot on a real PyBoard, follow [the steps for the first flight](docs/first-board-flight.md).
+
 ## Using the app
 FlightGear and the board can start, stop and restart at any time. The app connects to them again.
 
