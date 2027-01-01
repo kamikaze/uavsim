@@ -1,6 +1,7 @@
 import pytest
 
 from uavsim.board import (
+    VERSION,
     BoardState,
     Estimate,
     Message,
@@ -53,8 +54,10 @@ def test_runway_and_message():
 
 
 def test_version_and_estimate():
-    assert parse_report(add_checksum('EXVER,1,imu,gps')) == Version(1, ('imu', 'gps'))
-    assert parse_report(add_checksum('EXVER,2')) == Version(2, ())
+    assert parse_report(add_checksum(f'EXVER,{VERSION},f35-foam,1,imu,gps')) == Version(
+        VERSION, 'f35-foam', 1, ('imu', 'gps')
+    )
+    assert parse_report(add_checksum('EXVER,2,imu,gps')) == Version(2)  # A board with older software
 
     line = add_checksum('EXEST,-1.50,2.25,359.00,500.00,300.1,,12.5,5630.00000N,2115.00000W,010001,7')
     assert parse_report(line) == Estimate(-1.5, 2.25, 359, 500, 300.1, None, 12.5, 56.5, -21.25, ('compass', 'gps'), 7)

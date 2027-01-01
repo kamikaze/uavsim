@@ -12,7 +12,7 @@ from gps import checksum, checksum_ok, finite
 from parameters import OPTIONAL, limits
 
 # The app shows a warning when it was made for another version. Raise it with every change of a line.
-VERSION = 2
+VERSION = 3
 
 MAX_LINE = 200
 
@@ -181,9 +181,9 @@ def state_line(app):
     )
 
 
-def version_line(simulated):
-    """The version, and the sensors that the app has to simulate."""
-    return sentence('EXVER', VERSION, *simulated)
+def version_line(config, simulated):
+    """The version, the aircraft, the range of the pitot sensor, and the sensors that the app has to simulate."""
+    return sentence('EXVER', VERSION, config.AIRCRAFT, decimal(config.AIRSPEED_RANGE_PSI), *simulated)
 
 
 def estimate_line(sensors, now):

@@ -159,15 +159,18 @@ async def test_motion_comes_from_udp_and_otherwise_from_the_telemetry(bus, monke
     await flightgear.stop()
 
 
+@pytest.mark.parametrize(('height_on_wheels', 'drop'), [('', 2), (0.18, 0.23)])
 @pytest.mark.asyncio
-async def test_aircraft_waits_above_the_runway_for_the_scenery(bus, monkeypatch):
+async def test_aircraft_waits_above_the_runway_for_the_scenery(bus, monkeypatch, height_on_wheels, drop):
     monkeypatch.setattr(sim_task, 'SCENERY_INTERVAL', 0.1)
+    monkeypatch.setattr(sim_task, 'RESTART_SECONDS', 0.1)
     flightgear = FakeFlightGear()
     flightgear.values |= {
         '/sim/sceneryloaded': False,
         '/position/altitude-ft': 1000.0,
         '/position/altitude-agl-ft': 900.0,
         '/engines/engine[1]/running': False,
+        '/sim/model/height-on-wheels-m': height_on_wheels,
     }
     await flightgear.start()
     telemetry = bus.subscribe('sim.telemetry')
@@ -187,7 +190,7 @@ async def test_aircraft_waits_above_the_runway_for_the_scenery(bus, monkeypatch)
     flightgear.values['/sim/sceneryloaded'] = True
     await wait_until(lambda: len(heights()) == 2)
     await wait_until(lambda: ('/fdm/jsbsim/propulsion/set-running', '1') in flightgear.sets)
-    assert heights()[1] == pytest.approx(100 + 2 / 0.3048)
+    assert heights()[1] == pytest.approx(100 + drop / 0.3048)
     assert ('/controls/gear/brake-parking', 'true') in flightgear.sets
     assert ('/fdm/jsbsim/propulsion/set-running', '0') not in flightgear.sets  # It runs already.
     await stop(task)

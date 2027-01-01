@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<!--
+  A 70 mm electric ducted fan on a 6S battery: 23 N (2.3 kg) of thrust when the aircraft stands still, an estimate from
+  similar fans. JSBSim has no ducted fan, so this is a turbine that reacts as fast as an electric motor and burns nothing.
+  The fan blows at about 77 m/s, so the thrust gets less with speed and would be 0 at 77 m/s.
+-->
+<turbine_engine name="70 mm ducted fan">
+  <milthrust unit="LBS"> 5.17 </milthrust>
+  <bypassratio> 0 </bypassratio>
+  <idlen1> 0 </idlen1>
+  <idlen2> 10 </idlen2>
+  <maxn1> 100 </maxn1>
+  <maxn2> 100 </maxn2>
+  <augmented> 0 </augmented>
+  <injected> 0 </injected>
+  <function name="IdleThrust"> <value> 0 </value> </function>
+  <function name="MilThrust">
+    <table>
+      <independentVar lookup="row"> velocities/mach </independentVar>
+      <independentVar lookup="column"> atmosphere/density-altitude </independentVar>
+      <tableData>
+               0     10000
+        0.000  1.00  0.74
+        0.226  0.00  0.00
+      </tableData>
+    </table>
+  </function>
+  <!-- Percent per second: about half a second from idle to full power -->
+  <function name="N1SpoolUp"> <value> 200 </value> </function>
+  <function name="N1SpoolDown"> <value> 200 </value> </function>
+  <function name="N2SpoolUp"> <value> 200 </value> </function>
+  <function name="N2SpoolDown"> <value> 200 </value> </function>
+</turbine_engine>

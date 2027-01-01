@@ -207,9 +207,30 @@ class SimulatedSensors:
         self.names: tuple[str, ...] = ()  # The ones that the board wants. The others are real.
         self.wanted = False  # True once the board has said which
         self.exact = True  # Send the true motion as well, and the board flies by it
+        self._board_aircraft = ''
+        self._compared: str | None = None  # The aircraft in FlightGear when it was last compared
         self.delay = 0.0
         self.motion: Motion | None = None
         self.surroundings: Surroundings | None = None
+
+    def start(self, version: board.Version) -> None:
+        """Simulates what this board wants."""
+        self.names, self.wanted = version.simulated, True
+        self._suite.set_airspeed_range(version.airspeed_range_psi)
+        self._board_aircraft = version.aircraft
+        self._compared = None
+
+    def _compare_aircraft(self, flown: str | None) -> None:
+        """Warns when the board has the settings of another aircraft than the one in FlightGear."""
+        if not self.wanted or not flown or flown == self._compared:
+            return
+
+        self._compared = flown
+
+        if flown != self._board_aircraft:
+            text = f'The board has the settings for {self._board_aircraft}, but FlightGear flies {flown}.'
+            logger.warning(text)
+            bus.publish('board.report', board.Message(text))
 
     def act(self, action: dict) -> None:
         """Raises an exception for a damaged action."""
@@ -235,6 +256,7 @@ class SimulatedSensors:
             return
 
         self._suite.set_surroundings(self.surroundings)
+        self._compare_aircraft(telemetry.get('aircraft'))
 
         if telemetry.get('paused') and self.wanted and now - self._paused_at >= PAUSED_INTERVAL:
             self._paused_at = now
@@ -338,7 +360,7 @@ class Board:
             case board.Parameter():
                 self.answered = True
                 if not self._version_known:
-                    self._take_version(board.Version(0, ()))  # From before there were versions
+                    self._take_version(board.Version(0))  # From before there were versions
             case board.Estimate() if self._simulated.motion and self._simulated.surroundings:
                 check = compare(
                     report, self._simulated.motion, self._simulated.surroundings, self._lost, self._delay_ms
@@ -351,7 +373,7 @@ class Board:
         self._version_known = True
 
         if version.number == board.VERSION:
-            self._simulated.names, self._simulated.wanted = version.simulated, True
+            self._simulated.start(version)
             return
 
         self._simulated.names, self._simulated.wanted = (), False
