@@ -20,6 +20,28 @@ fly the aircraft from runway to runway: take off, follow a route of waypoints, a
 
 Only the OLED is needed while the app simulates the sensors. Change the pins in `board/config.py`.
 
+## Aircraft
+
+The speeds, the gains and the flight plan that is built in belong to an aircraft, so they are in a file of their own. The first lines
+of `board/config.py` choose it:
+
+| File | Aircraft | In FlightGear |
+| --- | --- | --- |
+| `board/f35_foam.py` (chosen) | Foam F-35 with a 70 mm ducted fan, wingspan 82 cm, 2.6 kg | `f35-foam`, [comes with this repository](../docs/board-commands.md#the-foam-f-35) |
+| `board/t38.py` | T-38, a full-size jet | `T38` |
+
+The app shows a warning when FlightGear flies another aircraft than the one the board is set up for. For a new aircraft, copy
+`f35_foam.py`, which explains every setting.
+
+**The flight model of the foam F-35 is an estimate.** It follows the [Freewing F-35 V3](https://motionrc.com/products/freewing-f-35-lightning-ii-v3-70mm-edf-jet-pnp-fj21612p):
+only the wingspan (82 cm), the length (121 cm), the weight (2.6 kg), the 70 mm fan and the controls (no flaps) come from there.
+The rest, such as thrust, lift, drag, balance and how the controls respond, is worked out or guessed. The model stalls at about 24 kt (45 km/h) and its
+top speed is about 80 kt (150 km/h). The autopilot also flew and landed it with the weight, balance, thrust, drag, damping and the
+effect of the controls changed one at a time, for example controls half or twice as strong. That does not replace careful first flights with lower gains.
+
+In simulated flights the foam F-35 took off and landed with up to 8 kt of wind from the side and 20 kt from the front. At 10 kt from the side a wing
+tip can touch the runway.
+
 ## Sensors
 
 `SENSORS` in `board/config.py` says for each sensor whether the app simulates it (`'app'`) or whether it is wired to the board
@@ -34,9 +56,12 @@ its sensors and flies as precisely as it can. With real servos it ignores the ex
 | `imu` | ICM-42688-P | $6 | Attitude, and the motion between two GPS positions. The autopilot needs it |
 | `compass` | LSM303DLHC | A few dollars | Heading |
 | `baro` | BMP280 | $2 | Height, which GPS measures less steadily |
-| `airspeed` | MS4525DO, 5 psi | $58 with the tube | Speed through the air. When it fails, the speed over the ground replaces it |
+| `airspeed` | MS4525DO, 1 psi | $58 with the tube | Speed through the air. When it fails, the speed over the ground replaces it |
 | `height` | Benewake TF-Luna | $25 | Height above the ground in the last metres of the landing |
 | `gps` | ATGM336H, 10 positions per second | $11 | Position and speed. The autopilot needs it |
+
+The pitot sensor comes in several ranges. The 1 psi one is enough for 210 kt and five times finer than the 5 psi one, which matters at
+the 30 to 60 kt of a foam aircraft. `AIRSPEED_RANGE_PSI` says which one it is, and the app simulates the same.
 
 The prices are for a small board with the chip, seen in web shops in December 2026. The pitot sensor is the only one that costs much. The aircraft also
 flies without it, but then it does not notice when the wind takes away its airspeed.
@@ -65,8 +90,9 @@ not, the values take about half a minute to get right.
   flies the route.
 
 The settings are in `board/config.py`. The app can change most of them, and the flight plan, until the next reset.
-`TARGET_SPEED_KT` is 500 kt, and `DEPARTURE`, `WAYPOINTS` and `ARRIVAL` are the [flight plan](#route). The height is the one the
-aircraft has when you switch the autopilot on, or 600 m higher after a take-off, until a waypoint gives another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
+The ones of the aircraft are in [a file of its own](#aircraft). Numbers below are for the foam F-35, with the T-38 in brackets.
+`TARGET_SPEED_KT` is 60 kt (500 kt), and `DEPARTURE`, `WAYPOINTS` and `ARRIVAL` are the [flight plan](#route). The height is the one the
+aircraft has when you switch the autopilot on, or 50 m higher (600 m) after a take-off, until a waypoint gives another one. To hold a fixed height instead, set `TARGET_ALTITUDE_M` in metres above sea level.
 
 On the first screen, the number in brackets after the heading is the direction to the waypoint, and the one
 after the altitude is the height being held. The line with the time also shows the waypoint and the distance
@@ -77,18 +103,18 @@ to it, for example `WP 2/3 45 KM`.
   then cuts the throttle and brakes.
 - On release the ailerons go to the centre and the throttle stays where it was. The elevator stays where
   it kept the aircraft level, so take over the height yourself.
-- Climbs and descents are limited to about 10 m/s. The board does not look at the ground on the way, so choose waypoint
+- Climbs and descents are limited to about 4 m/s (10 m/s). The board does not look at the ground on the way, so choose waypoint
   heights that clear the hills, also on the way to the approach.
 - Switch off any autopilot in the simulator, because it would move the same controls.
 
-Bank is limited to 25 degrees. If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
+Bank is limited to 35 degrees (25). If the aircraft rocks from side to side, lower `AILERON_PER_BANK_ERROR`.
 If the nose keeps going up and down, lower `ELEVATOR_PER_PATH_ERROR` and `ELEVATOR_TRIM_RATE` together.
 The green LED means that data is arriving.
 
 ## Low airspeed
 
 When the airspeed drops below `MIN_AIRSPEED_KT`, the board gives full throttle and descends until the aircraft is a tenth faster.
-The screen shows `LOW SPD`. The default, 180 kt, is a guess for a jet, so set it above the stall speed of your aircraft.
+The screen shows `LOW SPD`. It is 30 kt (180 kt). Set it above the stall speed of your aircraft.
 
 ## Speed and height
 
@@ -101,7 +127,7 @@ total energy control (TECS). The code is in `board/control.py`.
 - When the throttle reaches a limit and that is not enough, the elevator starts to help the speed: the aircraft
   climbs or descends more slowly. It never leaves a height only to correct the speed, so a level aircraft
   with too little power still slows down.
-- It aims to change the speed by no more than 1 m/s, about 2 knots, per second (`MAX_ACCELERATION`).
+- It aims to change the speed by no more than 1.5 m/s, about 3 knots, per second (`MAX_ACCELERATION`).
 
 `KP`, `KI` and `KD` have the same units as before:
 throttle per knot. They now act on the energy error, which is the speed error when the height is right. The old
@@ -114,18 +140,18 @@ degrees and a height in metres above sea level:
 
 ```python
 WAYPOINTS = (
-    (57.2, 23.0, 3500),
-    (57.2, 24.0, None),  # keeps 3500 m
-    (56.92361, 23.97111, 2500),
+    (56.51753, 21.09709, 80),
+    (56.52024, 21.09533, None),  # keeps 80 m
+    (56.51567, 21.07232, 60),
 )
 ```
 
 - The aircraft starts to climb or descend to a waypoint's height as soon as it sets off toward it.
   `None` keeps the height.
 - It turns toward the next waypoint early enough to roll out on the new leg, so it cuts the corner. At
-  500 kt a turn has a radius of about 14.5 km, and a right angle passes about 6 km inside the waypoint.
+  60 kt a turn has a radius of about 140 m, and a right angle passes about 60 m inside the waypoint. At 500 kt it is 14.5 km and 6 km.
   `ROLL_SECONDS` starts the turn a little earlier, because the aircraft needs time to bank.
-- It skips a waypoint that is too close to the side to turn to. At 500 kt, keep waypoints at least 30 km apart.
+- It skips a waypoint that is too close to the side to turn to. Keep waypoints at least 300 m apart at 60 kt, and 30 km at 500 kt.
 - After the last waypoint it lands on the arrival runway. Without one it flies over the last waypoint and then turns back
   toward it, until you switch the autopilot off.
 - When you switch the holds off and on again, the route continues with the same waypoint. Reset the board
@@ -149,14 +175,14 @@ app. The phases are in `board/pilot.py`, and the screen and the app show the one
 1. **Take-off.** The aircraft has to stand on the departure runway, at most 10 degrees and 20 m off its centre line. It gives full
    throttle, steers with the nose wheel and raises the nose at `ROTATE_SPEED_KT`. It stops again when there is no thrust, when it
    leaves the centre line, or when the runway is too short for its acceleration.
-2. **Climb.** Gear and flaps go up. It turns to the first waypoint 150 m above the runway.
+2. **Climb.** Gear and flaps go up. It turns to the first waypoint 30 m (150 m) above the runway.
 3. **Route.** On the way to the arrival runway it descends and slows down in time, and puts gear and flaps out below `GEAR_SPEED_KT`.
-4. **Approach.** It flies level toward the runway, 600 m above it, and then down a glide path of 3 degrees at `APPROACH_SPEED_KT`.
-   When it is too far from the path, too fast or too slow below 150 m, it climbs away, flies around and tries again.
-5. **Flare and rollout.** It lowers the aircraft gently to the runway, straightens the nose, brakes and stops.
+4. **Approach.** It flies level toward the runway, 50 m (600 m) above it, and then down a glide path of 4 degrees (3) at `APPROACH_SPEED_KT`.
+   When it is too far from the path, too fast or too slow below 25 m (150 m), it climbs away, flies around and tries again.
+5. **Flare and rollout.** It lowers the aircraft gently to the runway, straightens the nose, brakes and stops. The foam F-35 has no brakes
+   and rolls to a stop.
 
-The values in `config.py` fit the T-38, the jet used for testing. **For another aircraft, set at least `ROTATE_SPEED_KT`,
-`APPROACH_SPEED_KT`, `GEAR_SPEED_KT`, `LIFT_OFF_M` and `MIN_AIRSPEED_KT`.** With JSBSim's T-38 model, the landings worked with up to 30 kt of
+**The speeds have to fit the aircraft**, see [Aircraft](#aircraft). With JSBSim's T-38 model, the landings worked with up to 30 kt of
 wind from the side, 25 kt from the front, 10 kt from behind, in turbulence, and with one engine from the climb on.
 
 The height above the ground comes from the laser. The TF-Luna measures up to 8 m over a white surface but only 2.5 m over a black one, so
@@ -174,12 +200,12 @@ exact values. If the aircraft is not down by the middle of the runway, it climbs
 ```
 pip install mpremote "mpy-cross==1.29.*"
 for f in board/*.py; do mpy-cross -march=armv7emsp "$f"; done
-mpremote cp board/*.mpy board/main.py board/config.py :
-mpremote rm :main.mpy :config.mpy
+mpremote cp board/*.mpy board/main.py board/config.py board/f35_foam.py board/t38.py :
+mpremote rm :main.mpy :config.mpy :f35_foam.mpy :t38.mpy
 mpremote reset
 ```
 
-`main.py` and `config.py` stay readable, so that you can change the settings on the board.
+These four files stay readable, so that you can change the settings on the board.
 
 If the board has older `.py` files with the same names, delete them, because MicroPython prefers those. The version of `mpy-cross` has
 to match the MicroPython release on the board.
@@ -202,7 +228,7 @@ The holds need FlightGear to answer quickly. At its default rate the height can 
 fgfs --telnet=foo,bar,100,foo,5901,bar --generic=socket,out,100,127.0.0.1,5503,udp,insgns-truth
 ```
 
-Use an aircraft that can fly at 500 kt and does not override its throttles.
+Use the aircraft that the board is [set up for](#aircraft).
 
 ## Testing without a board
 

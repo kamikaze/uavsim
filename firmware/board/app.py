@@ -35,8 +35,6 @@ class SimulatedServos:
 
 
 class App:
-    ON_GROUND = 4  # How much stronger the ailerons work
-
     def __init__(self, port, display, button, config, sources=None, servos=None, ticks_ms=time.ticks_ms):
         """The app simulates every sensor that has no source here, and the servos when there are none."""
         self.port = port
@@ -199,7 +197,7 @@ class App:
             if kind == 'parameter':
                 self.port.write(link.parameter_line(item, getattr(self.config, item), self.defaults[item]))
             elif kind == 'version':
-                self.port.write(link.version_line(self.simulated))
+                self.port.write(link.version_line(self.config, self.simulated))
             elif kind == 'runway':
                 self.port.write(link.runway_line(item, self.runways[item]))
             elif item < len(self.pilot.waypoints):
@@ -260,6 +258,6 @@ class App:
         c, t = self.config, self.telemetry
         reach = control_reach(self.pilot.airspeed, c.CONTROL_SPEED_KT)
         if self.pilot.on_ground:
-            reach *= self.ON_GROUND  # A crosswind must not lift a wing.
+            reach *= c.AILERON_ON_GROUND  # A crosswind must not lift a wing.
         aileron = self.pilot.roll_trim + reach * c.AILERON_PER_BANK_ERROR * (self.pilot.bank - t.roll)
         return limit(aileron, min(1, c.MAX_AILERON * reach))

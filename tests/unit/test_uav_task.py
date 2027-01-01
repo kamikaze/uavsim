@@ -88,8 +88,8 @@ def as_port(board):
     return SimpleNamespace(device=board.path, vid=0xF055, pid=0x9800)
 
 
-def version(*names, number=VERSION):
-    return f'{add_checksum(",".join(("EXVER", str(number), *names)))}\r\n'.encode()
+def version(*names, number=VERSION, aircraft='T38'):
+    return f'{add_checksum(",".join(("EXVER", str(number), aircraft, "1", *names)))}\r\n'.encode()
 
 
 def start_flying(bus, telemetry=TELEMETRY):
@@ -205,6 +205,24 @@ async def test_board_with_another_version_gets_no_sensors_and_a_message_is_shown
 
 
 @pytest.mark.asyncio
+async def test_warns_once_about_settings_for_another_aircraft(bus, board):
+    reports = bus.subscribe('board.report')
+    task = asyncio.create_task(uav_task.run_uav(board.path))
+    await asyncio.sleep(0.05)
+    board.send(version('imu', aircraft='f35-foam'))
+    assert (await asyncio.wait_for(reports.get(), 2)).aircraft == 'f35-foam'
+
+    for flown, warning in (('f35-foam', False), ('T38', True), ('T38', False), ('', False)):
+        bus.publish('sim.telemetry', TELEMETRY | {'aircraft': flown})
+        await asyncio.sleep(0.05)
+        assert reports.empty() != warning
+        if warning:
+            assert 'settings for f35-foam, but FlightGear flies T38' in reports.get_nowait().text
+
+    await stop(task)
+
+
+@pytest.mark.asyncio
 async def test_board_is_told_that_the_simulator_is_paused(bus, board):
     task = asyncio.create_task(uav_task.run_uav(board.path))
     await asyncio.sleep(0.05)
@@ -300,10 +318,10 @@ async def test_asks_for_the_settings_until_the_board_answers(bus, board, monkeyp
         await board.wait_for(b'$EXGET*')
 
     board.send(b'$EXPAR,KP,damaged*00\r\n')
-    for body in (f'EXVER,{VERSION}', 'EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01,ROUTE'):
+    for body in (f'EXVER,{VERSION},T38,1', 'EXPAR,KP,0.05,0,1,0,0.05', 'EXSTA,1,0,500,3000,2.5,1,3,0.6,-0.01,ROUTE'):
         board.send(f'{add_checksum(body)}\r\n'.encode())
 
-    assert await asyncio.wait_for(reports.get(), 2) == Version(VERSION, ())
+    assert await asyncio.wait_for(reports.get(), 2) == Version(VERSION, 'T38', 1)
     assert await asyncio.wait_for(reports.get(), 2) == Parameter('KP', 0.05, 0, 1, optional=False, default=0.05)
     assert isinstance(await asyncio.wait_for(reports.get(), 2), BoardState)
     assert controls.empty()

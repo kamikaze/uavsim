@@ -72,9 +72,7 @@ class EnergyHold:
     """
 
     MIN_STEP = 0.1  # Seconds. Flight data that arrives closer together gives useless rates.
-    MIN_SPEED = 30  # m/s. Keeps the angles finite.
-    FASTEST_PITCH = 3  # Degrees per second
-    QUICK = 2  # Degrees per second for each degree of flight path error, close to the ground
+    MIN_SPEED = 10  # m/s. Keeps the angles finite.
     PITCH_TRIM = 3  # How fast the steady elevator takes over, per second
     CATCH_UP = 1.1  # Times the largest climb rate, or the aircraft would stay behind for the whole climb.
 
@@ -104,6 +102,8 @@ class EnergyHold:
         self.min_airspeed_kt = config.MIN_AIRSPEED_KT
         self.elevator_gain = config.ELEVATOR_PER_PATH_ERROR
         self.pitch_damping = config.ELEVATOR_PER_PITCH_RATE
+        self.fastest_pitch = config.FASTEST_PITCH
+        self.flare_gain = config.FLARE_GAIN
         self.trim_rate = config.ELEVATOR_TRIM_RATE
         self.max_elevator = config.MAX_ELEVATOR
         self.error_gain = config.ERROR_GAIN
@@ -134,9 +134,9 @@ class EnergyHold:
         self._path = None
         self.engaged = True
 
-    def centre(self):
-        """Puts the elevator in the middle, for the start of a take-off."""
-        self.elevator = self._trim = 0.0
+    def set_elevator(self, value):
+        """Keeps the elevator here, for the start of a take-off."""
+        self.elevator = self._trim = value
 
     def release(self):
         """Leaves the throttle where it is and the elevator where it keeps the aircraft level."""
@@ -223,13 +223,13 @@ class EnergyHold:
         self._last_speed = speed_kt * MS_PER_KNOT
         self._last_altitude = altitude_m
         # Through the pitch rate, because close to the ground there is no time to wait for the trim.
-        self.turn_nose(self.QUICK * degrees((wanted - climb) / speed), dt, airspeed_kt)
+        self.turn_nose(self.flare_gain * degrees((wanted - climb) / speed), dt, airspeed_kt)
 
     def turn_nose(self, wanted, dt, airspeed_kt=None):
         """Moves the nose up at this rate in degrees per second, with the elevator."""
         reach = control_reach(airspeed_kt, self.control_speed_kt)
         largest = min(1, self.max_elevator * reach)
-        change = reach * self.pitch_damping * (limit(wanted, self.FASTEST_PITCH) - self.pitch_rate)
+        change = reach * self.pitch_damping * (limit(wanted, self.fastest_pitch) - self.pitch_rate)
         self._trim = limit(self._trim - self.PITCH_TRIM * change * dt, largest)
         self.elevator = limit(self._trim - change, largest)
 

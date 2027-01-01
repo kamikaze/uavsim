@@ -110,7 +110,7 @@ Reports from the board:
 | Sentence | Fields |
 | --- | --- |
 | `EXSTA` | Autopilot on (0 or 1), too slow (0 or 1), target speed in knots, target height in metres, target bank in degrees, next waypoint, number of waypoints, throttle, elevator, phase of the flight. Twice per second |
-| `EXVER` | Version of the lines, and the names of the sensors that the app has to simulate: `imu`, `compass`, `baro`, `airspeed`, `height`, `gps` |
+| `EXVER` | Version of the lines, the aircraft that the board is set up for as FlightGear calls it (`/sim/aero`), range of the airspeed sensor in psi, and the names of the sensors that the app has to simulate: `imu`, `compass`, `baro`, `airspeed`, `height`, `gps` |
 | `EXEST` | What the board has worked out from the sensors: roll, pitch, heading in degrees, height in metres, speed over the ground and airspeed in knots, height above the ground in metres, latitude, longitude, one digit per sensor in the order above (1 when it sends nothing useful), number of lost messages. Four times per second |
 | `EXPAR` | Name, value, lowest, highest, whether it may be empty (0 or 1), value in `config.py` |
 | `EXRWY`, `EXWPT` | As above |
@@ -151,6 +151,20 @@ If you start FlightGear from its launcher, add both options under Settings, Addi
 
 With `--telnet` the app gets 20 sets of flight data per second, each about 0.05 s old, measured with FlightGear 2024.1.8 at
 78 frames per second. FlightGear answers at most once per frame, so a low frame rate makes the data older.
+
+## The foam F-35
+
+The aircraft that the board is set up for is in `flightgear/f35-foam` of this repository. Add these options to the ones above, with the
+full path of your copy:
+
+```
+--fg-aircraft=/path/to/uavsim/flightgear --aircraft=f35-foam
+```
+
+It is a small electric jet, so look at it from outside with V. Its speeds are far below those of other jets: it takes off at
+about 35 kt and its top speed is about 80 kt. The battery never runs out, unlike that of the real one, which lasts 4 to 5 minutes.
+The brakes stand for a hand that holds the aircraft until the take-off. [firmware/README.md](../firmware/README.md#aircraft) says what
+in the flight model is known and what is a guess.
 
 ## Aircraft differences
 

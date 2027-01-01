@@ -9,7 +9,7 @@ from uavsim.sensors import NAMES
 MAX_WAYPOINTS = 50
 METRES_PER_DEGREE = 111195
 # Of the lines and messages between the app and the board. Both have to be the same.
-VERSION = 2
+VERSION = 3
 
 # Which runway of the flight plan a sentence is about
 DEPARTURE = 'D'
@@ -95,7 +95,9 @@ class Message:
 @dataclass(frozen=True)
 class Version:
     number: int
-    simulated: tuple[str, ...]  # The sensors that the app has to simulate, by the names in sensors.NAMES
+    aircraft: str = ''  # That the settings on the board are for, by the name of its flight model
+    airspeed_range_psi: float = 0
+    simulated: tuple[str, ...] = ()  # The sensors that the app has to simulate, by the names in sensors.NAMES
 
 
 @dataclass(frozen=True)
@@ -168,8 +170,10 @@ def parse_report(line: str) -> Report | None:
             case ['EXRWY', ('D' | 'A') as kind, name, lat, lon, elevation, end_lat, end_lon, end_elevation]:
                 values = (float(value) for value in (lat, lon, elevation, end_lat, end_lon, end_elevation))
                 return PlannedRunway(kind, Runway(name, *values))
-            case ['EXVER', number, *simulated]:
-                return Version(int(number), tuple(simulated))
+            case ['EXVER', number, *_] if number != str(VERSION):
+                return Version(int(number))  # The rest can have another meaning.
+            case ['EXVER', number, aircraft, psi, *simulated]:
+                return Version(int(number), aircraft, float(psi), tuple(simulated))
             case ['EXEST', roll, pitch, heading, altitude, speed, airspeed, height, lat, lon, faults, lost]:
                 values = (_optional(value) for value in (roll, pitch, heading, altitude, speed, airspeed, height))
                 silent = tuple(name for name, digit in zip(NAMES, faults, strict=True) if digit == '1')

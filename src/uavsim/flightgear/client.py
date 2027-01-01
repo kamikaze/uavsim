@@ -55,6 +55,8 @@ SIGNALS = {
     '/environment/temperature-degc': 'temperature-degc',
     '/environment/magnetic-variation-deg': 'magnetic-variation-deg',
     '/environment/magnetic-dip-deg': 'magnetic-dip-deg',
+    '/sim/aero': 'aircraft',  # The name of the flight model
+    '/sim/model/height-on-wheels-m': 'height-on-wheels-m',  # Only the foam F-35 of this repository has it.
     '/sim/frame-rate': 'frame-rate',
     '/sim/freeze/master': 'paused',
     '/sim/sceneryloaded': 'scenery-loaded',

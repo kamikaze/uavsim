@@ -26,9 +26,8 @@ _GAUSS_XY = 1 / 1100
 _GAUSS_Z = 1 / 980
 _PSI = 6894.757
 _SOUND_KT = 661.479  # Speed of sound at sea level
-# How the simulated chips are mounted, x forward, y left and z up, and the range of the simulated pitot sensor.
+# How the simulated chips are mounted: x forward, y left and z up.
 MOUNTED = (1, -2, -3)
-SIMULATED_PSI = 5
 # Each BMP280 has its own numbers inside, which are needed to read it. The simulated one has those of the data sheet.
 SIMULATED_BMP280 = (27504, 26435, -1000, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000)
 
@@ -134,8 +133,6 @@ class Sensors:
 
     STUCK = 30  # A real sensor never sends the same bytes so many times in a row, because of its noise.
     AIRSPEED_SMOOTHING = 0.4  # Share of a new value
-    AIRSPEED_TOLERANCE_KT = 80  # More wind than this is less likely than a blocked pitot tube.
-    MOVING_KT = 50
     ZERO_SHARE = 0.02
     STILL_KT = 1
 
@@ -147,7 +144,7 @@ class Sensors:
         self._imu_axes = config.IMU_AXES if imu else MOUNTED
         self._compass_axes = config.COMPASS_AXES if compass else MOUNTED
         self._compass_offset = config.COMPASS_OFFSET if compass else (0, 0, 0)
-        self._range_psi = config.AIRSPEED_RANGE_PSI if pitot else SIMULATED_PSI
+        self._range_psi = config.AIRSPEED_RANGE_PSI
         self._zero = config.AIRSPEED_ZERO_PA if pitot else 0
         self.estimator = Estimator(config.GPS_DELAY_MS / 1000)
         self.receiver = gps.Receiver()
@@ -244,7 +241,7 @@ class Sensors:
             return None
 
         # The laser, and the pitot tube of an aircraft that stands, can show the same for real.
-        moving = self.state.speed_kt is not None and self.state.speed_kt > self.MOVING_KT
+        moving = self.state.speed_kt is not None and self.state.speed_kt > self.config.SLOW_KT
         if name in (IMU, COMPASS, BAROMETER) or (name == AIRSPEED and moving):
             before, count = self._last.get(name, (None, 0))
             count = count + 1 if data == before else 0
@@ -292,7 +289,7 @@ class Sensors:
         # The rest of the difference has to be wind.
         if s.speed_kt is not None and s.altitude_m is not None:
             wind = value - expected_airspeed(s.speed_kt, s.altitude_m)
-            return abs(wind) < self.AIRSPEED_TOLERANCE_KT
+            return abs(wind) < self.config.MOST_WIND_KT
         return True
 
     def _read_height(self, data):

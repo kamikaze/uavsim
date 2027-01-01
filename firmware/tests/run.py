@@ -12,9 +12,21 @@ import framebuf
 
 import config
 import dashboard
+import f35_foam
 import gps
 import link
 import sensors
+import t38
+
+
+def settings_of(aircraft):
+    return {name: getattr(aircraft, name) for name in dir(aircraft) if not name.startswith('_')}
+
+
+# The tests here expect the large jet's settings, unless they say otherwise. So this comes before the board code.
+for name, value in settings_of(t38).items():
+    setattr(config, name, value)
+
 from app import App
 from control import EnergyHold, bearing, turn
 from estimator import GRAVITY, Estimator, FlightState, expected_airspeed
@@ -847,7 +859,7 @@ def test_app_reads_and_changes_settings():
     b.run(500, 400)
     b.request('EXGET')
     b.run(1000, 400)
-    assert b.reports(b'EXVER') == [[str(link.VERSION)] + list(sensors.NAMES)]
+    assert b.reports(b'EXVER') == [[str(link.VERSION), 'T38', '5'] + list(sensors.NAMES)]
     values = {name: fields for name, *fields in b.reports(b'EXPAR')}
     assert sorted(values) == sorted(name for name, _, _ in LIMITS)
     assert values['TARGET_SPEED_KT'] == ['500', '30', '1000', '1', '500'] and values['TARGET_ALTITUDE_M'][0] == ''
@@ -867,6 +879,14 @@ def test_app_reads_and_changes_settings():
 def test_settings_are_within_their_own_limits():
     for name, _, _ in LIMITS:
         assert allowed(name, getattr(config, name)), name
+
+
+def test_settings_of_both_aircraft_are_complete_and_within_the_limits():
+    both = {name for name in dir(t38) if not name.startswith('_')}
+    assert both == {name for name in dir(f35_foam) if not name.startswith('_')}
+    for aircraft in (t38, f35_foam):
+        for name, _, _ in LIMITS:
+            assert name not in both or allowed(name, getattr(aircraft, name)), (aircraft.AIRCRAFT, name)
 
 
 def test_app_refuses_settings_outside_the_limits():
@@ -1008,7 +1028,7 @@ def test_real_and_simulated_sensors_together():
     b.engage(200)
     b.request('EXGET')
     b.run(500, 200)
-    assert b.reports(b'EXVER')[0] == [str(link.VERSION), 'imu', 'baro', 'airspeed', 'height', 'gps']
+    assert b.reports(b'EXVER')[0] == [str(link.VERSION), 'T38', '5', 'imu', 'baro', 'airspeed', 'height', 'gps']
     assert abs(turn(b.app.telemetry.heading, 90)) < 1, b.app.telemetry.heading
     # What the app sends for a real sensor is ignored, and a loose wire stops nothing.
     b.heading, b.missing = 180, ()
@@ -1217,12 +1237,16 @@ TO = ('BBBB 36', 56.3, 21.6, 50, 56.3225, 21.6, 50)  # 2.5 km to the north
 class Jet:
     """A simple aircraft that rolls, takes off, flies and lands. Its data goes straight to the pilot."""
 
+    # The height on its wheels in metres, three speeds in m/s: one that carries the aircraft at 10 degrees, one that
+    # holds the nose up, and the one where the controls reach normally. Then acceleration, drag and brakes.
+    WHEELS, STALLS, ROTATES, REACH, PUSH, DRAG, BRAKES = 1, 80, 60, 206, 4.5, 0.00008, 5
+
     def __init__(self, terrain=None, **changes):
         self.pilot = Pilot(Settings(**changes))
-        start = Runway(*FROM)
+        start = Runway(*self.pilot.config.DEPARTURE) if self.pilot.config.DEPARTURE else Runway(*FROM)
         self.lat, self.lon = start.point(30, 0)
         self.terrain = terrain
-        self.altitude, self.heading = self.ground() + 1, start.course
+        self.altitude, self.heading = self.ground() + self.WHEELS, start.course
         self.speed = self.path = self.pitch = self.pitch_rate = self.roll = self.sink = 0.0
         self.thrust = 1
         self.t = FlightState()
@@ -1244,16 +1268,16 @@ class Jet:
 
     def move(self, dt):
         p, c = self.pilot, self.pilot.config
-        reach = min(3, max(0.3, 206 / max(self.speed, 1)))
-        lift = (self.speed / 80) ** 2 / 10 * (1.3 if p.flaps else 1)  # For each degree of the angle of attack
-        standing = self.altitude <= self.ground() + 1
+        reach = min(3, max(0.3, self.REACH / max(self.speed, 1)))
+        lift = (self.speed / self.STALLS) ** 2 / 10 * (1.3 if p.flaps else 1)  # For each degree of the angle of attack
+        standing = self.altitude <= self.ground() + self.WHEELS
         aileron = min(1, max(-1, p.roll_trim + reach * c.AILERON_PER_BANK_ERROR * (p.bank - self.roll)))
 
         wanted = -p.energy.elevator * 60 / reach
         self.pitch_rate += (wanted - self.pitch_rate) * dt / 0.4
         self.pitch += self.pitch_rate * dt
         if standing:
-            self.pitch = max(0, self.pitch - (3 * dt if self.speed < 60 else 0))  # The nose gets heavy.
+            self.pitch = max(0, self.pitch - (3 * dt if self.speed < self.ROTATES else 0))  # The nose gets heavy.
             self.roll = 0
             self.heading += p.rudder * 15 * dt * (self.speed > 1)
         else:
@@ -1262,18 +1286,18 @@ class Jet:
         self.heading %= 360
 
         load = lift * (self.pitch - self.path)
-        self.path += 57.3 * 9.81 / max(self.speed, 20) * (load - 1) * dt
+        self.path += 57.3 * 9.81 / max(self.speed, self.STALLS / 4) * (load - 1) * dt
         climb = self.speed * sin(radians(self.path))
         self.altitude += climb * dt
-        if self.altitude < self.ground() + 1:
+        if self.altitude < self.ground() + self.WHEELS:
             if not standing:
                 self.sink = -climb
-            self.altitude, self.path = self.ground() + 1, 0.0
+            self.altitude, self.path = self.ground() + self.WHEELS, 0.0
 
-        drag = 0.00008 * self.speed ** 2 * (4 if p.gear else 1)
-        push = 4.5 * p.energy.throttle * self.thrust - drag - 9.81 * sin(radians(self.path))
+        drag = self.DRAG * self.speed ** 2 * (4 if p.gear else 1)
+        push = self.PUSH * p.energy.throttle * self.thrust - drag - 9.81 * sin(radians(self.path))
         if standing:
-            push -= 5 * (p.brakes or 0)
+            push -= self.BRAKES * (p.brakes or 0)
         self.speed = max(0, self.speed + push * dt)
         self.lat += self.speed * cos(radians(self.heading)) * dt / 111195
         self.lon += self.speed * sin(radians(self.heading)) * dt / 111195 / cos(radians(self.lat))
@@ -1324,6 +1348,23 @@ def test_pilot_flies_to_the_runway_without_waypoints():
     assert jet.fly(1500, 'LANDED'), jet.phases
     assert jet.phases == WHOLE_FLIGHT
     assert_landed(jet)
+
+
+class FoamJet(Jet):
+    """Flies at a tenth of the large jet's speed and is as nimble as a small aircraft."""
+
+    WHEELS, STALLS, ROTATES, REACH, PUSH, DRAG, BRAKES = 0.17, 20, 14, 31, 6, 0.004, 1
+
+
+def test_pilot_flies_a_foam_jet():
+    start = (56, 21, 20, 56, 21.016, 20)  # 1 km to the east
+    circuit = (56.003, 21.012, 100), (56.003, 21.0, None)
+    jet = FoamJet(**dict(settings_of(f35_foam), DEPARTURE=('A',) + start, ARRIVAL=('A',) + start, WAYPOINTS=circuit))
+    jet.pilot.engage(jet.t)
+    assert jet.fly(400, 'LANDED'), (jet.phases, jet.messages)
+    assert jet.phases == WHOLE_FLIGHT, (jet.phases, jet.messages)
+    along, right = Runway('A', *start).locate(jet.t.lat, jet.t.lon)
+    assert 20 < along < 700 and abs(right) < 2 and jet.sink < 1, (along, right, jet.sink)
 
 
 def test_take_off_is_refused_unless_lined_up():

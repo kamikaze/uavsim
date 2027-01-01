@@ -139,7 +139,7 @@ def test_old_scenario_with_a_lost_gps_still_works(tmp_path):
 
 
 def test_real_and_failed_sensors_are_shown(backend):
-    backend.add_report(Version(VERSION, ('imu', 'gps')))
+    backend.add_report(Version(VERSION, 'T38', 1, ('imu', 'gps')))
     backend.set_check(Check(0.5, None, 0, 0, 0, 0, 0, ('compass',), 0, 12.0))
 
     assert [sensor['name'] for sensor in backend.sensors if sensor['simulated']] == ['imu', 'gps']
@@ -147,7 +147,7 @@ def test_real_and_failed_sensors_are_shown(backend):
     assert backend.check['delay_ms'] == 12
     assert backend.board_status == 'Connected'
 
-    backend.add_report(Version(0, ()))
+    backend.add_report(Version(0))
     assert backend.board_status == 'Connected, other version'
 
 

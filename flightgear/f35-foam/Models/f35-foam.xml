@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<PropertyList>
+  <path>f35-foam.ac</path>
+  <animation>
+    <type>select</type>
+    <object-name>gear</object-name>
+    <condition>
+      <greater-than>
+        <property>/gear/gear[0]/position-norm</property>
+        <value>0.3</value>
+      </greater-than>
+    </condition>
+  </animation>
+</PropertyList>

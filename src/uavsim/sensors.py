@@ -367,18 +367,17 @@ class Barometer:
 
 
 class Pitot:
-    """MS4525DO that measures from -5 to 5 psi."""
+    """MS4525DO. There are versions for different pressures. The smaller the range, the smaller the errors."""
 
     rate = 20
     delay = 0.0
-    RANGE_PSI = 5
-    OFFSET = 60  # Pa
-    NOISE = 6
+    OFFSET = 12  # Pa for each psi of the range
+    NOISE = 1.2  # The same
     GUSTS = 0.004  # Share of the pressure
-    LSB = 2 * RANGE_PSI * PA_PER_PSI / 0.8 / 16383
 
     def __init__(self, errors: Errors):
         self._errors = errors
+        self.range_psi = 1.0
         (self._offset,) = errors.draw(self.OFFSET, 1)
 
     def restart(self) -> None:
@@ -387,8 +386,11 @@ class Pitot:
     def sample(self, now: Moment, around: Surroundings) -> bytes:
         pascal = SEA_LEVEL_PA * ((1 + 0.2 * (max(0, around.airspeed_kt) / SOUND_KT) ** 2) ** 3.5 - 1)
         e = self._errors
-        pascal += e.scale * self._offset + e.noise(self.NOISE + self.GUSTS * pascal, self.LSB)
-        share = (pascal / (self.RANGE_PSI * PA_PER_PSI) + 1) / 2
+        largest = self.range_psi * PA_PER_PSI
+        step = 2 * largest / 0.8 / 16383  # Of the number that the chip sends
+        pascal += e.scale * self._offset * self.range_psi
+        pascal += e.noise(self.NOISE * self.range_psi + self.GUSTS * pascal, step)
+        share = (pascal / largest + 1) / 2
         count = min(0x3FFF, max(0, round((0.1 + 0.8 * share) * 16383)))
         temperature = min(2047, max(0, round((around.temperature_c + 50) / 200 * 2047)))
 
@@ -491,6 +493,9 @@ class SensorSuite:
         self._samples = dict.fromkeys(NAMES, 0)  # Taken since the start
         self._last = {}
         self._waiting = deque()  # (time of arrival, name, data), for sensors with a delay
+
+    def set_airspeed_range(self, psi: float) -> None:
+        self._sensors[AIRSPEED].range_psi = psi
 
     def set_surroundings(self, around: Surroundings) -> None:
         self._around = around

@@ -51,6 +51,7 @@ def suite():
     """Nearly perfect sensors."""
     suite = SensorSuite()
     suite.errors.scale = 0
+    suite.set_airspeed_range(5)
     suite.set_surroundings(AROUND)
     return suite
 
@@ -194,6 +195,7 @@ def test_board_understands_the_exact_values(monkeypatch):
     monkeypatch.setattr(board_sensors, 'time', SimpleNamespace(ticks_diff=lambda a, b: a - b))
     moving = replace(STANDING, latitude=-1.25, longitude=-0.5, velocity=(100, 0, 2), roll=0.1, heading=-math.pi / 2)
     config = SimpleNamespace(SENSORS=dict.fromkeys(sensors.NAMES, 'app'), GPS_DELAY_MS=120, TELEMETRY_TIMEOUT_MS=2000)
+    config.AIRSPEED_RANGE_PSI = 1
     program = board_sensors.Sensors(config, {name: board_sensors.Mailbox() for name in sensors.NAMES})
     program.exact(wire.exact(moving, AROUND), 0)
     program.update_state(0)
@@ -213,3 +215,19 @@ def test_board_understands_the_exact_values(monkeypatch):
 
 def test_barometer_agrees_with_the_example_in_the_data_sheet():
     assert sensors.Barometer.pressure(415148, 519888) == pytest.approx(1006.5327, abs=1e-3)
+
+
+def test_finer_airspeed_sensor_for_a_small_aircraft(suite):
+    def slowest_step(psi):
+        """In knots, at 40 kt"""
+        suite.set_airspeed_range(psi)
+        suite.set_surroundings(replace(AROUND, airspeed_kt=40))
+        data = fly(suite, 5)[AIRSPEED][-1]
+        pressure = board_sensors.pitot_pressure(data, psi)
+        assert board_sensors.airspeed(pressure) == pytest.approx(40, abs=1)
+        counts = int.from_bytes(data[:2]) & 0x3FFF
+        next_data = (int.from_bytes(data[:2]) + 1).to_bytes(2) + data[2:]
+        assert 0 < counts < 0x3FFF
+        return board_sensors.airspeed(board_sensors.pitot_pressure(next_data, psi)) - board_sensors.airspeed(pressure)
+
+    assert slowest_step(1) == pytest.approx(slowest_step(5) / 5, rel=0.2)

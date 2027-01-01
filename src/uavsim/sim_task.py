@@ -21,9 +21,13 @@ ANSWER_TIMEOUT = 10
 MOTION_TIMEOUT = 1
 # For putting the aircraft on a runway
 ABOVE_RUNWAY_M = 100
+# Long enough for a slow FlightGear to start the flight model again and to tell which engines run.
+RESTART_SECONDS = 1
 SCENERY_INTERVAL = 1.5
 SCENERY_TIMEOUT = 60
-DROP_M = 2  # Aircraft have their centre at different heights above the wheels.
+# Aircraft have their centre at different heights above the wheels. This is enough for a large one.
+DROP_M = 2
+DROP_MARGIN_M = 0.05  # For an aircraft that says how high it stands
 
 
 class MotionSource:
@@ -77,9 +81,13 @@ async def _place_on_runway(client: TelnetClient, action: dict, latest: dict) -> 
         seen, ground = ground, round((latest['altitude-ft'] - latest['altitude-agl-ft']) * FEET_TO_METRES)
 
     exact = (latest['altitude-ft'] - latest['altitude-agl-ft']) * FEET_TO_METRES
-    client.set_properties(actions.stand(*place, exact + DROP_M, action['heading_deg']))
-    client.set_properties(actions.run_engines(latest))
+    stands = latest.get('height-on-wheels-m')
+    drop = DROP_M if stands is None else stands + DROP_MARGIN_M
+    client.set_properties(actions.stand(*place, exact + drop, action['heading_deg']))
     client.forget_controls()
+    # The flight model starts again at its next step, and would stop an engine that was started before that.
+    await asyncio.sleep(RESTART_SECONDS)
+    client.set_properties(actions.run_engines(latest))
 
 
 async def _forward_actions(client: TelnetClient, queue: asyncio.Queue, latest: dict) -> None:

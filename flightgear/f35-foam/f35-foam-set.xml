@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!-- How to start it is in docs/board-commands.md. -->
+<PropertyList>
+  <sim>
+    <description>Foam F-35 with a 70 mm ducted fan, wingspan 82 cm</description>
+    <author>UAVSim</author>
+    <status>beta</status>
+    <flight-model>jsb</flight-model>
+    <aero>f35-foam</aero>
+    <model>
+      <path>Aircraft/f35-foam/Models/f35-foam.xml</path>
+      <!-- UAVSim reads this before it puts the aircraft on a runway, because a fall from high up is hard on a small jet. -->
+      <height-on-wheels-m type="double">0.18</height-on-wheels-m>
+    </model>
+    <startup>
+      <splash-texture/>
+    </startup>
+    <chase-distance-m type="double">-4</chase-distance-m>
+    <view n="0">
+      <internal type="bool">true</internal>
+      <config>
+        <x-offset-m type="double">0</x-offset-m>
+        <y-offset-m type="double">0.12</y-offset-m>
+        <z-offset-m type="double">-0.45</z-offset-m>
+        <pitch-offset-deg type="double">-5</pitch-offset-deg>
+      </config>
+    </view>
+    <view n="1">
+      <config>
+        <z-offset-m type="double">-4</z-offset-m>
+        <y-offset-m type="double">0.5</y-offset-m>
+      </config>
+    </view>
+    <view n="2">
+      <config>
+        <z-offset-m type="double">-4</z-offset-m>
+        <y-offset-m type="double">0.6</y-offset-m>
+      </config>
+    </view>
+    <view n="3">
+      <config>
+        <z-offset-m type="double">-4</z-offset-m>
+      </config>
+    </view>
+  </sim>
+  <controls>
+    <gear>
+      <gear-down type="bool">true</gear-down>
+      <brake-parking type="bool">true</brake-parking>
+    </gear>
+    <engines>
+      <engine n="0">
+        <cutoff type="bool">false</cutoff>
+      </engine>
+    </engines>
+  </controls>
+</PropertyList>
